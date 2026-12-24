@@ -48,6 +48,8 @@ runtime/SimpleGraphic/SimpleGraphic.log
 src/poe_api_response.json
 poe_api_response.json
 tools/cache/
+__pycache__/
+*.pyc
 runtime/SimpleGraphic/Screenshots
 
 .emmyrc.json

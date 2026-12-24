@@ -1,0 +1,7 @@
+{
+  "base_url": "http://localhost:11434/v1",
+  "model": "qwen2.5:14b",
+  "api_key": "",
+  "timeout": 120,
+  "temperature": 0.2
+}
