@@ -257,6 +257,45 @@ function main:Init()
 	self.controls.devMode.shown = function()
 		return launch.devMode
 	end
+	self.controls.langToggle = new("ButtonControl"):ButtonControl({ "TOPLEFT", nil, "TOPLEFT" }, { function()
+		return (self.screenW or 800) - 74
+	end, 4, 68, 20 }, "", function()
+		self:ToggleUiLanguage()
+	end)
+	self.controls.langToggle.tooltipText = "Interface language"
+	self.controls.langToggle.Draw = function(control, viewPort, noTooltip)
+		local x, y = control:GetPos()
+		local width, height = control:GetSize()
+		local mOver = control:IsMouseOver()
+		local english = L10n and L10n.lang == "en"
+		SetDrawColor(0.08, 0.08, 0.08)
+		DrawImage(nil, x, y, width, height)
+		SetDrawColor(mOver and 0.28 or 0.16, mOver and 0.28 or 0.16, mOver and 0.32 or 0.18)
+		DrawImage(nil, x + 1, y + 1, width - 2, height - 2)
+		local knobW = math.floor((width - 4) / 2)
+		local knobX = english and (x + width - 2 - knobW) or (x + 2)
+		SetDrawColor(0.22, 0.42, 0.62)
+		DrawImage(nil, knobX, y + 2, knobW, height - 4)
+		local function drawLang(label, lx, active)
+			if active then
+				SetDrawColor(1, 1, 1)
+			else
+				SetDrawColor(0.62, 0.62, 0.62)
+			end
+			if L10n and L10n.WithoutTranslation then
+				L10n.WithoutTranslation(DrawString, lx, y + 3, "CENTER_X", 14, "VAR", label)
+			else
+				DrawString(lx, y + 3, "CENTER_X", 14, "VAR", label)
+			end
+		end
+		drawLang("RU", x + width * 0.25, not english)
+		drawLang("EN", x + width * 0.75, english)
+		if mOver and (not noTooltip or control.forceTooltip) then
+			SetDrawLayer(nil, 100)
+			control:DrawTooltip(x, y, width, height, viewPort)
+			SetDrawLayer(nil, 0)
+		end
+	end
 	self.controls.dismissToast = new("ButtonControl"):ButtonControl({ "BOTTOMLEFT", self.anchorMain, "BOTTOMLEFT" }, { 0, function() return -self.mainBarHeight + self.toastHeight end, 80, 20 }, "Dismiss", function()
 		self.toastMode = "HIDING"
 		self.toastStart = GetTime()
@@ -1222,7 +1261,7 @@ function main:OpenOptionsPopup(savedState)
 	end)
 	controls.showEnglishHotkey:SelByValue(self.showEnglishHotkey or "CTRL+ALT", "CTRL+ALT")
 	controls.showEnglishHotkeyLabel = new("LabelControl"):LabelControl({ "RIGHT", controls.showEnglishHotkey, "LEFT" }, { -6, 0, 0, 16 }, "^7Show English original:")
-	controls.showEnglishHotkey.tooltipText = "Hold this combination while hovering an item, gem or passive to show the English name.\nCtrl+Alt is unused in tooltips and the passive tree."
+	controls.showEnglishHotkey.tooltipText = "Hold this combination to show the hovered tooltip in the original English.\nCtrl+Alt is unused in tooltips and the passive tree."
 
 	nextRow()
 	controls.invertSliderScrollDirection = new("CheckBoxControl"):CheckBoxControl({ "TOPLEFT", controls.sectionAnchor, "TOPLEFT" }, { currentX + defaultLabelPlacementX, currentY, 20 }, "^7Invert slider scroll direction:", function(state)

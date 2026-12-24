@@ -200,6 +200,9 @@ function TooltipClass:FindKeywords(text, rowStart, rowLength)
 end
 
 function TooltipClass:AddLine(size, text, font, background, modLine)
+	if L10n and L10n.ShouldShowEnglish and L10n.ShouldShowEnglish() and L10n.suspend == 0 then
+		return L10n.WithoutTranslation(TooltipClass.AddLine, self, size, text, font, background, modLine)
+	end
 	if text then
 		local fontToUse
 		if main.showFlavourText then
@@ -353,6 +356,9 @@ function TooltipClass:AddSeparator(size)
 end
 
 function TooltipClass:GetSize()
+	if L10n and L10n.ShouldShowEnglish and L10n.ShouldShowEnglish() and L10n.suspend == 0 then
+		return L10n.WithoutTranslation(TooltipClass.GetSize, self)
+	end
 	local ttW, ttH = 0, 0
 	for i, data in ipairs(self.lines) do
 		if data.text or (self.lines[i - 1] and self.lines[i + 1] and self.lines[i + 1].text) then
@@ -389,6 +395,9 @@ function TooltipClass:GetSize()
 end
 
 function TooltipClass:GetDynamicSize(viewPort)
+	if L10n and L10n.ShouldShowEnglish and L10n.ShouldShowEnglish() and L10n.suspend == 0 then
+		return L10n.WithoutTranslation(TooltipClass.GetDynamicSize, self, viewPort)
+	end
 	local staticttW, staticttH = self:GetSize()
 	if self.tooltipHeader and main.showFlavourText and self.lines[1] and self.lines[1].text then
 		local rarity = tostring(self.tooltipHeader):upper()
@@ -584,6 +593,9 @@ end
 ---@param h number|nil optional height of the UI element being hovered over. Needs to be provided alongside `w`
 ---@param viewPort table A table `{x, y, width, height}` contains active screen boundaries
 function TooltipClass:Draw(x, y, w, h, viewPort)
+	if L10n and L10n.ShouldShowEnglish and L10n.ShouldShowEnglish() and L10n.suspend == 0 then
+		return L10n.WithoutTranslation(TooltipClass.Draw, self, x, y, w, h, viewPort)
+	end
 	self.keywordRects = { }
 	if #self.lines == 0 then
 		return
@@ -811,12 +823,7 @@ function TooltipClass:Draw(x, y, w, h, viewPort)
 				SetDrawColor(prevR, prevG, prevB, prevA)
 			end
 
-			-- Draw text line. "EN: ..." is already the English original and must not be translated again.
-			if L10n and L10n.WithoutTranslation and type(line[6]) == "string" and line[6]:find("EN:", 1, true) then
-				L10n.WithoutTranslation(DrawString, unpack(line))
-			else
-				DrawString(unpack(line))
-			end
+			DrawString(unpack(line))
 			if line.strikethrough then
 				local prevR, prevG, prevB, prevA = GetDrawColor()
 				local textW = DrawStringWidth(line[4], line[5], line[6])

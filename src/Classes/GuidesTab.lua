@@ -71,23 +71,40 @@ function GuidesTabClass:GuidesTab(build)
 		if column ~= 1 or not value then
 			return ""
 		end
-		local title = value.meta and value.meta.title or value.id
+		local title = value.title or (value.meta and value.meta.title) or value.id
 		local mark = value.status == "paused" and "^x7F7F7F" or "^7"
-		local queued = (not value.meta or not value.meta.title) and " [очередь]" or ""
+		local queued = (not value.title and (not value.meta or not value.meta.title)) and " [очередь]" or ""
 		return mark .. title .. queued
 	end
 	self.controls.guideList.OnSelect = function(_, _, value)
 		self.selected = value
 		self:UpdateChangedBanner()
 	end
+	self.controls.guideList.OnSelKeyDown = function(_, _, key)
+		if key == "F2" then
+			self:OpenRenamePopup()
+		end
+	end
 
-	self.controls.open = new("ButtonControl"):ButtonControl({ "TOPLEFT", self.controls.guideList, "TOPRIGHT" }, { 12, 0, 140, 20 }, "Открыть гайд", function()
+	local function panelX()
+		local listW = self.controls.guideList:GetSize()
+		return listW + 16
+	end
+	local btnW, btnH, gap = 156, 20, 6
+	self.controls.open = new("ButtonControl"):ButtonControl({ "TOPLEFT", self, "TOPLEFT" }, { panelX, 72, btnW, btnH }, "Открыть гайд", function()
 		self:OpenSelected()
 	end)
-	self.controls.importBuild = new("ButtonControl"):ButtonControl({ "TOPLEFT", self.controls.open, "BOTTOMLEFT" }, { 0, 6, 160, 20 }, "Импортировать билд", function()
+	self.controls.importBuild = new("ButtonControl"):ButtonControl({ "TOPLEFT", self, "TOPLEFT" }, { function()
+		return panelX() + btnW + gap
+	end, 72, btnW, btnH }, "Импортировать билд", function()
 		self:ImportSelectedBuild()
 	end)
-	self.controls.pause = new("ButtonControl"):ButtonControl({ "TOPLEFT", self.controls.importBuild, "BOTTOMLEFT" }, { 0, 6, 100, 20 }, function()
+	self.controls.rename = new("ButtonControl"):ButtonControl({ "TOPLEFT", self, "TOPLEFT" }, { panelX, 72 + btnH + gap, btnW, btnH }, "Переименовать", function()
+		self:OpenRenamePopup()
+	end)
+	self.controls.pause = new("ButtonControl"):ButtonControl({ "TOPLEFT", self, "TOPLEFT" }, { function()
+		return panelX() + btnW + gap
+	end, 72 + btnH + gap, btnW, btnH }, function()
 		if self.selected and self.selected.status == "paused" then
 			return "Продолжить"
 		end
@@ -95,21 +112,24 @@ function GuidesTabClass:GuidesTab(build)
 	end, function()
 		self:TogglePause()
 	end)
-	self.controls.delete = new("ButtonControl"):ButtonControl({ "LEFT", self.controls.pause, "RIGHT" }, { 4, 0, 90, 20 }, "Удалить", function()
+	self.controls.delete = new("ButtonControl"):ButtonControl({ "TOPLEFT", self, "TOPLEFT" }, { panelX, 72 + (btnH + gap) * 2, btnW, btnH }, "Удалить", function()
 		self:DeleteSelected()
 	end)
-	self.controls.export = new("ButtonControl"):ButtonControl({ "TOPLEFT", self.controls.pause, "BOTTOMLEFT" }, { 0, 6, 100, 20 }, "Экспорт", function()
+	self.controls.export = new("ButtonControl"):ButtonControl({ "TOPLEFT", self, "TOPLEFT" }, { function()
+		return panelX() + btnW + gap
+	end, 72 + (btnH + gap) * 2, btnW, btnH }, "Экспорт", function()
 		self:OpenPackPopup(true)
 	end)
-	self.controls.importPack = new("ButtonControl"):ButtonControl({ "LEFT", self.controls.export, "RIGHT" }, { 4, 0, 90, 20 }, "Импорт", function()
+	self.controls.importPack = new("ButtonControl"):ButtonControl({ "TOPLEFT", self, "TOPLEFT" }, { panelX, 72 + (btnH + gap) * 3, btnW, btnH }, "Импорт", function()
 		self:OpenPackPopup(false)
 	end)
-	self.controls.detail = new("LabelControl"):LabelControl({ "TOPLEFT", self.controls.export, "BOTTOMLEFT" }, { 0, 10, 0, 80 }, function()
-		return self:DetailText()
-	end)
-	self.controls.detail.width = function()
-		return self.width - self.controls.guideList.width - 32
-	end
+	self.controls.open.enabled = function() return self.selected ~= nil end
+	self.controls.importBuild.enabled = function() return self.selected ~= nil end
+	self.controls.rename.enabled = function() return self.selected ~= nil end
+	self.controls.pause.enabled = function() return self.selected ~= nil end
+	self.controls.delete.enabled = function() return self.selected ~= nil end
+	self.controls.export.enabled = function() return self.selected ~= nil end
+	self.controls.importPack.enabled = function() return self.selected ~= nil end
 	self.controls.progress = new("LabelControl"):LabelControl({ "BOTTOMLEFT", self, "BOTTOMLEFT" }, { 8, -8, 0, 32 }, function()
 		return self.progress ~= "" and ("^7" .. self.progress) or ""
 	end)
@@ -167,22 +187,116 @@ function GuidesTabClass:UpdateChangedBanner()
 	end
 end
 
-function GuidesTabClass:DetailText()
+local function clipToWidth(text, size, maxWidth)
+	text = tostring(text or "")
+	if maxWidth <= 8 or DrawStringWidth(size, "VAR", text) <= maxWidth then
+		return text
+	end
+	local ellipsis = "..."
+	local ellW = DrawStringWidth(size, "VAR", ellipsis)
+	local lo, hi = 0, #text
+	while lo < hi do
+		local mid = math.floor((lo + hi + 1) / 2)
+		if DrawStringWidth(size, "VAR", text:sub(1, mid) .. ellipsis) <= maxWidth - 0 and ellW < maxWidth then
+			lo = mid
+		else
+			hi = mid - 1
+		end
+	end
+	return text:sub(1, lo) .. ellipsis
+end
+
+function GuidesTabClass:DrawDetailCard()
+	local listW = self.controls.guideList:GetSize()
+	local x = (self.x or 0) + listW + 16
+	local y = (self.y or 0) + 72 + 20 * 4 + 6 * 4 + 10
+	local w = math.max(180, (self.x or 0) + self.width - x - 16)
+	local h = math.max(120, (self.y or 0) + self.height - y - 48)
+	SetDrawColor(0.55, 0.55, 0.55)
+	DrawImage(nil, x, y, w, h)
+	SetDrawColor(0.08, 0.08, 0.08)
+	DrawImage(nil, x + 1, y + 1, w - 2, h - 2)
+
 	local item = self.selected
+	local pad = 10
+	local textW = w - pad * 2
 	if not item then
-		return "^x7F7F7FНет гайдов для этого сайта"
+		SetDrawColor(0.6, 0.6, 0.6)
+		DrawString(x + pad, y + pad, "LEFT", 14, "VAR", "Нет гайдов для этого сайта")
+		return
 	end
 	local meta = item.meta or { }
-	local lines = {
-		"^7" .. (meta.title or item.id),
-		"Источник: " .. tostring(item.source or meta.source or ""),
-		"Статус: " .. (item.status == "paused" and "пауза" or "активен"),
-		"Дата: " .. tostring(meta.updated or item.updated or "нет"),
+	local title = item.title or meta.title or item.id
+	SetDrawColor(1, 1, 1)
+	DrawString(x + pad, y + pad, "LEFT", 18, "VAR", clipToWidth(title, 18, textW))
+
+	local rows = {
+		{ "Источник", tostring(item.source or meta.source or "") },
+		{ "Статус", item.status == "paused" and "пауза" or "активен" },
+		{ "Дата", tostring(meta.updated or item.updated or "нет") },
+		{ "Изменения", tostring(meta.what_changed or "нет") },
 	}
-	if meta.pob_url or meta.planner_url or meta.pob_code then
-		t_insert(lines, "Есть ссылка или код билда")
+	local rowY = y + pad + 26
+	for _, row in ipairs(rows) do
+		SetDrawColor(0.75, 0.75, 0.75)
+		DrawString(x + pad, rowY, "LEFT", 14, "VAR", row[1] .. ":")
+		SetDrawColor(1, 1, 1)
+		local labelW = 92
+		local value = row[2]
+		if row[1] == "Источник" then
+			local wrapped = main:WrapString(value, 14, textW - labelW)
+			for i, line in ipairs(wrapped) do
+				if i > 3 then
+					break
+				end
+				local shown = line
+				if i == 3 and wrapped[4] then
+					shown = clipToWidth(line, 14, textW - labelW)
+				elseif i == #wrapped then
+					shown = clipToWidth(line, 14, textW - labelW)
+				end
+				DrawString(x + pad + labelW, rowY, "LEFT", 14, "VAR", shown)
+				rowY = rowY + 16
+			end
+			if #wrapped == 0 then
+				rowY = rowY + 16
+			else
+				rowY = rowY + 4
+			end
+		else
+			DrawString(x + pad + labelW, rowY, "LEFT", 14, "VAR", clipToWidth(value, 14, textW - labelW))
+			rowY = rowY + 20
+		end
 	end
-	return table.concat(lines, "\n")
+end
+
+function GuidesTabClass:OpenRenamePopup()
+	if not self.selected then
+		return
+	end
+	local current = self.selected.title or (self.selected.meta and self.selected.meta.title) or self.selected.id
+	local controls = { }
+	controls.label = new("LabelControl"):LabelControl(nil, { 0, 20, 0, 16 }, "^7Новое название:")
+	controls.name = new("EditControl"):EditControl(nil, { 0, 40, 320, 20 }, current, nil, nil, nil, nil)
+	controls.ok = new("ButtonControl"):ButtonControl(nil, { -50, 74, 80, 20 }, "Сохранить", function()
+		local title = trim(controls.name.buf)
+		main:ClosePopup()
+		if title == "" then
+			self.progress = "Укажите название гайда"
+			return
+		end
+		local ok, err = GuideSync.RenameGuide(self.selected.id, title)
+		if not ok then
+			self.progress = err or "Не удалось переименовать гайд"
+			return
+		end
+		self.progress = "Название сохранено"
+		self:RefreshList()
+	end)
+	controls.cancel = new("ButtonControl"):ButtonControl(nil, { 50, 74, 80, 20 }, "Отмена", function()
+		main:ClosePopup()
+	end)
+	main:OpenPopup(360, 110, "Переименовать гайд", controls, "ok", "name", "cancel")
 end
 
 function GuidesTabClass:SetBusy(busy, text)
@@ -320,7 +434,15 @@ function GuidesTabClass:OpenAddPopup()
 	controls.urlLabel = new("LabelControl"):LabelControl(nil, { 0, 18, 0, 16 }, "^7URL гайда:")
 	controls.url = new("EditControl"):EditControl(nil, { 0, 36, 460, 20 }, "", nil, nil, nil, nil)
 	controls.fileLabel = new("LabelControl"):LabelControl(nil, { 0, 62, 0, 16 }, "^7Локальный файл .html / .mhtml:")
-	controls.file = new("EditControl"):EditControl(nil, { 0, 80, 460, 20 }, "", nil, nil, nil, nil)
+	controls.file = new("EditControl"):EditControl(nil, { -44, 80, 372, 20 }, "", nil, nil, nil, nil)
+	controls.browse = new("ButtonControl"):ButtonControl(nil, { 196, 80, 84, 20 }, "Обзор...", function()
+		local path, err = GuideSync.BrowseGuideFile()
+		if path then
+			controls.file:SetText(path, true)
+		elseif err then
+			self.progress = err
+		end
+	end)
 	controls.textLabel = new("LabelControl"):LabelControl(nil, { 0, 106, 0, 16 }, "^7Или вставьте текст:")
 	controls.text = new("EditControl"):EditControl(nil, { 0, 124, 460, 80 }, "", nil, "^%C\t\n", nil, nil, nil, true)
 	controls.now = new("ButtonControl"):ButtonControl(nil, { -90, 220, 140, 20 }, "Перевести сейчас", function()
@@ -448,7 +570,16 @@ function GuidesTabClass:Draw(viewPort, inputEvents)
 		end
 	end
 
+	for i, event in ipairs(inputEvents) do
+		if event and event.type == "KeyDown" and event.key == "F2" and self.selected and not main.popups[1] then
+			self:OpenRenamePopup()
+			inputEvents[i] = nil
+			break
+		end
+	end
+
 	self:ProcessControlsInput(inputEvents, viewPort)
 	main:DrawBackground(viewPort)
 	self:DrawControls(viewPort)
+	self:DrawDetailCard()
 end

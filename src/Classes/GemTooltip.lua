@@ -349,9 +349,6 @@ function GemTooltip.AddGemTooltip(tooltip, build, gemInstance, options)
 	else
 		tooltip:AddLine(fontSizeTitle, colorCodes.GEM .. iconNameIndent .. gemInstance.gemData.name, "FONTIN SC")
 	end
-	if L10n and L10n.AddEnglishOriginal then
-		L10n.AddEnglishOriginal(tooltip, fontSizeBig, gemInstance.gemData.name)
-	end
 	tooltip:AddLine(fontSizeBig, colorCodes.GEMINFO .. iconTagIndent .. gemInstance.gemData.gemType, "FONTIN SC")
 	tooltip:AddSeparator(8)
 	if grantedEffect.legacy then

@@ -58,7 +58,12 @@ function launch:OnInit()
 		end
 	end
 	local xml = require("xml")
-	local localManXML = xml.LoadXMLFile("manifest.xml") or xml.LoadXMLFile("../manifest.xml")
+	-- When launched from src/, the working directory has no manifest.xml; look next to the repo root.
+	local scriptPath = (GetScriptPath and GetScriptPath() or "."):gsub("\\", "/")
+	local localManXML = xml.LoadXMLFile("manifest.xml")
+		or xml.LoadXMLFile(scriptPath .. "/manifest.xml")
+		or xml.LoadXMLFile("../manifest.xml")
+		or xml.LoadXMLFile(scriptPath .. "/../manifest.xml")
 	if localManXML and localManXML[1].elem == "PoBVersion" then
 		for _, node in ipairs(localManXML[1]) do
 			if type(node) == "table" then
@@ -75,7 +80,9 @@ function launch:OnInit()
 			end
 		end
 	end
-	if localManXML and not self.versionBranch and not self.versionPlatform then
+	-- A repository manifest without branch/platform is expected for this localised build,
+	-- including when it is launched from src/. Do not enter developer mode in that case.
+	if localManXML and not self.versionBranch and not self.versionPlatform and not self.localizedBuild then
 		-- Looks like a remote manifest, so we're probably running from a repository
 		-- Enable dev mode to disable updates and set user path to be the script path
 		self.devMode = true

@@ -117,6 +117,85 @@ function GuideSync.LoadGuides()
 	return { }
 end
 
+function GuideSync.RenameGuide(guideId, newTitle)
+	newTitle = (newTitle or ""):gsub("^%s+", ""):gsub("%s+$", "")
+	if not guideId or newTitle == "" then
+		return false, "Укажите название гайда"
+	end
+	local path = GuideSync.GuidesJsonPath()
+	local data = GuideSync.LoadJson(path, { guides = { } })
+	local guides = data.guides
+	if not guides and type(data) == "table" and data[1] then
+		guides = data
+	end
+	if not guides then
+		return false, "Не удалось прочитать guides.json"
+	end
+	local found = false
+	for _, item in ipairs(guides) do
+		if item.id == guideId then
+			item.title = newTitle
+			found = true
+			break
+		end
+	end
+	if not found then
+		return false, "Гайд не найден"
+	end
+	if data.guides then
+		if not GuideSync.SaveJson(path, data) then
+			return false, "Не удалось сохранить guides.json"
+		end
+	else
+		if not GuideSync.SaveJson(path, { guides = guides }) then
+			return false, "Не удалось сохранить guides.json"
+		end
+	end
+	return true
+end
+
+function GuideSync.BrowseGuideFile()
+	if package.config:sub(1, 1) ~= "\\" then
+		return nil, "Выбор файла доступен в Windows"
+	end
+	local outPath = GuideSync.RepoRoot() .. "/tools/guide_sync/.browse-path.txt"
+	os.remove(outPath)
+	local scriptPath = GuideSync.RepoRoot() .. "/tools/guide_sync/.browse.ps1"
+	local escapedOut = outPath:gsub("'", "''")
+	local script = table.concat({
+		"Add-Type -AssemblyName System.Windows.Forms",
+		"$dialog = New-Object System.Windows.Forms.OpenFileDialog",
+		"$dialog.Filter = 'HTML files (*.html;*.mhtml;*.htm)|*.html;*.mhtml;*.htm'",
+		"$dialog.Title = 'Выберите файл гайда'",
+		"$dialog.Multiselect = $false",
+		"if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {",
+		"  [System.IO.File]::WriteAllText('" .. escapedOut .. "', $dialog.FileName)",
+		"}",
+	}, "\r\n")
+	if not GuideSync.WriteFile(scriptPath, script) then
+		return nil, "Не удалось открыть диалог выбора файла"
+	end
+	local cmd = 'powershell -NoProfile -STA -ExecutionPolicy Bypass -File "' .. scriptPath .. '"'
+	local pipe = io.popen(cmd .. " 2>&1", "r")
+	if pipe then
+		pipe:read("*a")
+		pipe:close()
+	else
+		os.execute(cmd)
+	end
+	local chosen = GuideSync.ReadFile(outPath)
+	os.remove(outPath)
+	os.remove(scriptPath)
+	if not chosen then
+		return nil
+	end
+	chosen = chosen:gsub("^\239\187\191", ""):gsub("^%s+", ""):gsub("%s+$", "")
+	if chosen == "" then
+		return nil
+	end
+	return chosen
+end
+
 function GuideSync.LoadMeta(guideId)
 	return GuideSync.LoadJson(GuideSync.GuideDir(guideId) .. "/meta.json", { })
 end

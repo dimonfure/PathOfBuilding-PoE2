@@ -113,29 +113,6 @@ function L10n:IsActive()
 	return self.lang ~= "en" and self.suspend == 0
 end
 
-function L10n.EnglishOriginal(text)
-	if type(text) ~= "string" or text == "" then
-		return text
-	end
-	local dict = loadDictionary(L10n.lang ~= "en" and L10n.lang or "ru")
-	if not dict then
-		return text
-	end
-	if dict.exact[text] then
-		return text
-	end
-	if not dict.reverse then
-		local rev = { }
-		for en, ru in pairs(dict.exact) do
-			if type(ru) == "string" and rev[ru] == nil then
-				rev[ru] = en
-			end
-		end
-		dict.reverse = rev
-	end
-	return dict.reverse[text] or text
-end
-
 -- Path of Building 2 reports modifiers as CTRL, ALT and SHIFT.
 local hotkeyNames = {
 	CTRL = "CTRL",
@@ -166,19 +143,6 @@ end
 
 function L10n.ShouldShowEnglish()
 	return L10n.lang ~= "en" and L10n.HotkeyHeld()
-end
-
-function L10n.AddEnglishOriginal(tooltip, size, englishName)
-	if not tooltip or not L10n.ShouldShowEnglish() then
-		return
-	end
-	local original = L10n.EnglishOriginal(englishName or "")
-	if not original or original == "" then
-		return
-	end
-	L10n.WithoutTranslation(function()
-		tooltip:AddLine(size or 14, "^xA0A080EN: "..original)
-	end)
 end
 
 -- Runs func with translation disabled, used for controls that display user-entered text
@@ -575,9 +539,6 @@ function L10n.Translate(text)
 	if type(text) ~= "string" or L10n.lang == "en" or text == "" then
 		return text
 	end
-	if s_find(text, "EN:", 1, true) then
-		return text
-	end
 	if not s_find(text, "[A-Za-z]") then
 		return text
 	end
@@ -604,9 +565,6 @@ function L10n.TranslateAlways(text)
 end
 
 local function maybeTranslate(text)
-	if type(text) == "string" and s_find(text, "EN:", 1, true) then
-		return text
-	end
 	if L10n.suspend == 0 and L10n.lang ~= "en" then
 		return L10n.Translate(text)
 	end
