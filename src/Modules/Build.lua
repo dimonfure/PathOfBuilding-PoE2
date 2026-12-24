@@ -96,6 +96,13 @@ function buildMode:Init(dbFileName, buildName, buildXML, convertBuild, importLin
 
 	local miscTooltip = new("Tooltip"):Tooltip()
 
+	-- Translated labels can be longer than the English ones the widths were chosen for
+	local function fitWidth(minWidth)
+		return function(control)
+			return m_max(minWidth, DrawStringWidth(16, "VAR", control:GetProperty("label")) + 10)
+		end
+	end
+
 	-- Controls: top bar, left side
 	self.anchorTopBarLeft = new("Control"):Control(nil, { 4, 4, 0, 20 })
 	self.controls.back = new("ButtonControl"):ButtonControl({ "LEFT", self.anchorTopBarLeft, "RIGHT" }, { 0, 0, 60, 20 }, "<< Back", function()
@@ -105,15 +112,18 @@ function buildMode:Init(dbFileName, buildName, buildXML, convertBuild, importLin
 			self:CloseBuild()
 		end
 	end)
+	self.controls.back.width = fitWidth(60)
 	self.controls.save = new("ButtonControl"):ButtonControl({ "LEFT", self.controls.back, "RIGHT" }, { 8, 0, 50, 20 }, "Save", function()
 		self:SaveDBFile()
 	end)
+	self.controls.save.width = fitWidth(50)
 	self.controls.save.enabled = function()
 		return not self.dbFileName or self.unsaved
 	end
 	self.controls.saveAs = new("ButtonControl"):ButtonControl({ "LEFT", self.controls.save, "RIGHT" }, { 8, 0, 70, 20 }, "Save As", function()
 		self:OpenSaveAsPopup()
 	end)
+	self.controls.saveAs.width = fitWidth(70)
 	self.controls.saveAs.enabled = function()
 		return self.dbFileName
 	end
@@ -131,18 +141,20 @@ function buildMode:Init(dbFileName, buildName, buildXML, convertBuild, importLin
 		local bnw = DrawStringWidth(16, "VAR", self.buildName)
 		self.strWidth = m_min(bnw, limit)
 		self.strLimited = bnw > limit
-		return self.strWidth + 98
+		return self.strWidth + DrawStringWidth(16, "VAR", "Current build:") + 12
 	end
 	self.controls.buildName.Draw = function(control)
 		local x, y = control:GetPos()
 		local width, height = control:GetSize()
+		local labelWidth = DrawStringWidth(16, "VAR", "Current build:")
 		SetDrawColor(0.5, 0.5, 0.5)
-		DrawImage(nil, x + 91, y, self.strWidth + 6, 20)
+		DrawImage(nil, x + labelWidth + 5, y, self.strWidth + 6, 20)
 		SetDrawColor(0, 0, 0)
-		DrawImage(nil, x + 92, y + 1, self.strWidth + 4, 18)
+		DrawImage(nil, x + labelWidth + 6, y + 1, self.strWidth + 4, 18)
 		SetDrawColor(1, 1, 1)
-		SetViewport(x, y + 2, self.strWidth + 94, 16)
-		DrawString(0, 0, "LEFT", 16, "VAR", "Current build:  "..self.buildName)
+		SetViewport(x, y + 2, self.strWidth + labelWidth + 8, 16)
+		DrawString(0, 0, "LEFT", 16, "VAR", "Current build:")
+		DrawString(labelWidth + 8, 0, "LEFT", 16, "VAR", self.buildName)
 		SetViewport()
 		if control:IsMouseInBounds() then
 			SetDrawLayer(nil, 10)
@@ -197,6 +209,7 @@ function buildMode:Init(dbFileName, buildName, buildXML, convertBuild, importLin
 		self.modFlag = true
 		self.buildFlag = true
 	end)
+	self.controls.levelScalingButton.width = fitWidth(50)
 	self.controls.characterLevel = new("EditControl"):EditControl({ "LEFT", self.controls.levelScalingButton, "RIGHT" }, { 10, 0, 106, 20 }, "", "Level", "%D", 3, function(buf)
 		self.characterLevel = m_min(m_max(tonumber(buf) or 1, 1), 100)
 		self.configTab:BuildModList()

@@ -958,7 +958,7 @@ function PassiveTreeViewClass:Draw(build, viewPort, inputEvents)
 		self.searchStrCached = self.searchStr
 
 		local function prepSearch(search)
-			search = search:lower()
+			search = L10n and L10n.Lower(search) or search:lower()
 			local searchWords = {}
 			search = search:gsub('"([^"]*)"', function(phrase)
 				searchWords[#searchWords+1] = phrase
@@ -1675,11 +1675,18 @@ function PassiveTreeViewClass:DoesNodeMatchSearchParams(build, node)
 		return false
 	end
 
-	-- Check node name
+	-- Check node name (both original and translated)
 	err, needMatches = PCall(search, node.dn:lower(), needMatches)
 	if err then return false end
 	if #needMatches == 0 then
 		return true
+	end
+	if L10n and L10n.lang ~= "en" then
+		err, needMatches = PCall(search, L10n.Lower(L10n.Translate(node.dn)), needMatches)
+		if err then return false end
+		if #needMatches == 0 then
+			return true
+		end
 	end
 
 	-- Check node description
@@ -1692,6 +1699,13 @@ function PassiveTreeViewClass:DoesNodeMatchSearchParams(build, node)
 			if err then return false end
 			if #needMatches == 0 then
 				return true
+			end
+			if L10n and L10n.lang ~= "en" then
+				err, needMatches = PCall(search, L10n.Lower(L10n.Translate(line)), needMatches)
+				if err then return false end
+				if #needMatches == 0 then
+					return true
+				end
 			end
 			if #needMatches > 0 and node.mods[index].list then
 				-- Then check modifiers

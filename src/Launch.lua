@@ -32,6 +32,7 @@ end
 
 function launch:OnInit()
 	self.devMode = false
+	self.localizedBuild = true
 	self.installedMode = false
 	self.versionNumber = "?"
 	self.versionBranch = "?"
@@ -346,7 +347,8 @@ function launch:ApplyUpdate(mode)
 end
 
 function launch:CheckForUpdate(inBackground)
-	if self.updateCheckRunning then
+	-- The updater would overwrite the localised files with upstream ones
+	if self.updateCheckRunning or self.localizedBuild then
 		return
 	end
 	self.updateCheckBackground = inBackground

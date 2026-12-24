@@ -149,41 +149,51 @@ function ItemDBClass:DoesItemMatchFilters(item)
 			return false
 		end
 	end
-	local searchStr = self.controls.search.buf:lower():gsub("[%-%.%+%[%]%$%^%%%?%*]", "%%%0")
+	local rawSearch = L10n and L10n.Lower(self.controls.search.buf) or self.controls.search.buf:lower()
+	local searchStr = rawSearch:gsub("[%-%.%+%[%]%$%^%%%?%*]", "%%%0")
+	local function matchesEnOrRu(str)
+		local err, match = PCall(string.matchOrPattern, str:lower(), searchStr)
+		if not err and match then
+			return true
+		end
+		if L10n and L10n.lang ~= "en" then
+			local ru = L10n.Lower(L10n.Translate(str))
+			err, match = PCall(string.matchOrPattern, ru, searchStr)
+			if not err and match then
+				return true
+			end
+		end
+		return false
+	end
 	if searchStr:match("%S") then
 		local found = false
 		local mode = self.controls.searchMode.selIndex
 		if mode == 1 or mode == 2 then
-			local err, match = PCall(string.matchOrPattern, item.name:lower(), searchStr)
-			if not err and match then
+			if matchesEnOrRu(item.name) or (item.title and matchesEnOrRu(item.title)) or (item.baseName and matchesEnOrRu(item.baseName)) then
 				found = true
 			end
 		end
 		if mode == 1 or mode == 3 then
 			for _, line in pairs(item.enchantModLines) do
-				local err, match = PCall(string.matchOrPattern, line.line:lower(), searchStr)
-				if not err and match then
+				if matchesEnOrRu(line.line) then
 					found = true
 					break
 				end
 			end
 			for _, line in pairs(item.runeModLines) do
-				local err, match = PCall(string.matchOrPattern, line.line:lower(), searchStr)
-				if not err and match then
+				if matchesEnOrRu(line.line) then
 					found = true
 					break
 				end
 			end
 			for _, line in pairs(item.implicitModLines) do
-				local err, match = PCall(string.matchOrPattern, line.line:lower(), searchStr)
-				if not err and match then
+				if matchesEnOrRu(line.line) then
 					found = true
 					break
 				end
 			end
 			for _, line in pairs(item.explicitModLines) do
-				local err, match = PCall(string.matchOrPattern, line.line:lower(), searchStr)
-				if not err and match then
+				if matchesEnOrRu(line.line) then
 					found = true
 					break
 				end

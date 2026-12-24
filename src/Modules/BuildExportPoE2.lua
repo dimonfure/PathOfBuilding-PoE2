@@ -29,11 +29,37 @@ local function treeVersionSuffix(treeVersion)
 	return treeVersion and " [" .. tostring(treeVersion):gsub("_", ".") .. "]" or ""
 end
 
+local cachedDefaultDir
 function M.DefaultDir()
+	if cachedDefaultDir then
+		return cachedDefaultDir
+	end
 	local home = os.getenv("USERPROFILE") or (GetScriptPath() .. "/../") or ""
 	local sep = home:find("\\") and "\\" or "/"
-	return home .. sep .. "Documents" .. sep .. "My Games" .. sep
-	     .. "Path of Exile 2" .. sep .. "BuildPlanner" .. sep
+	local tail = sep .. "My Games" .. sep .. "Path of Exile 2"
+	local function isDir(path)
+		local handle = NewFileSearch and NewFileSearch(path, true)
+		return handle ~= nil
+	end
+	-- The game reads the *real* Documents folder, which may be redirected to OneDrive or localized
+	local roots = { }
+	local oneDrive = os.getenv("OneDrive") or os.getenv("OneDriveConsumer")
+	for _, base in ipairs({ oneDrive, home .. sep .. "OneDrive" }) do
+		if base and base ~= "" then
+			t_insert(roots, base .. sep .. "Documents")
+			t_insert(roots, base .. sep .. "\208\148\208\190\208\186\209\131\208\188\208\181\208\189\209\130\209\139") -- "Документы"
+		end
+	end
+	t_insert(roots, home .. sep .. "Documents")
+	t_insert(roots, home .. sep .. "\208\148\208\190\208\186\209\131\208\188\208\181\208\189\209\130\209\139")
+	for _, root in ipairs(roots) do
+		if isDir(root .. tail) then
+			cachedDefaultDir = root .. tail .. sep .. "BuildPlanner" .. sep
+			return cachedDefaultDir
+		end
+	end
+	cachedDefaultDir = home .. sep .. "Documents" .. tail .. sep .. "BuildPlanner" .. sep
+	return cachedDefaultDir
 end
 
 function M.BuildPath(buildName, treeVersion, path)

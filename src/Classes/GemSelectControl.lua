@@ -25,7 +25,10 @@ local GemSelectClass = newClass("GemSelectControl", "EditControl")
 ---@param changeFunc fun(...)
 ---@param forceTooltip boolean
 function GemSelectClass:GemSelectControl(anchor, rect, skillsTab, index, changeFunc, forceTooltip)
-	self:EditControl(anchor, rect, nil, nil, "^ %a':-")
+	self:EditControl(anchor, rect, nil, nil, "%c")
+	self.inactiveText = function(buf)
+		return L10n and L10n.Translate(buf) or buf
+	end
 	self.controls.scrollBar = new("ScrollBarControl"):ScrollBarControl({ "TOPRIGHT", self, "TOPRIGHT" }, { -1, 0, 18, 0 }, (self.height - 4) * 4)
 	self.controls.scrollBar.y = function()
 		local width, height = self:GetSize()
@@ -149,18 +152,24 @@ function GemSelectClass:BuildList(buf)
 		searchTerm = tagsList[1]
 		t_remove(tagsList, 1)
 
-		-- Search for gem name using increasingly broad search patterns
-		local lowerSearch = searchTerm:lower()
+		-- Search for gem name using increasingly broad search patterns (supports both EN and RU)
+		local lowerSearch = L10n and L10n.Lower(searchTerm) or searchTerm:lower()
+		local isAsciiSearch = not lowerSearch:find("[\128-\255]")
 		local patternList = {
 			"^ " .. lowerSearch.."$", -- Exact match
-			"^" .. lowerSearch:gsub("%a", " %0%%l+") .. "$", -- Simple abbreviation ("CtF" -> "Cold to Fire")
-			"^ " .. lowerSearch, -- Starts with
-			lowerSearch, -- Contains
 		}
+		if isAsciiSearch then
+			t_insert(patternList, "^" .. lowerSearch:gsub("%a", " %0%%l+") .. "$") -- Simple abbreviation ("CtF" -> "Cold to Fire")
+		end
+		t_insert(patternList, "^ " .. lowerSearch) -- Starts with
+		t_insert(patternList, lowerSearch) -- Contains
 		for i, pattern in ipairs(patternList) do
 			local matchList = { }
 			for gemId, gemData in pairs(self.gems) do
-				if self:FilterSupport(gemId, gemData) and not added[gemId] and ((" "..gemData.name:lower()):match(pattern)) then
+				local enName = " " .. gemData.name:lower()
+				local ruName = (L10n and L10n.lang ~= "en") and (" " .. L10n.Lower(L10n.Translate(gemData.name))) or nil
+				local nameMatched = enName:match(pattern) or (ruName and ruName:find(lowerSearch, 1, true) and (i == #patternList or (i == 1 and ruName == " " .. lowerSearch) or (i == #patternList - 1 and ruName:sub(1, #lowerSearch + 1) == " " .. lowerSearch)))
+				if self:FilterSupport(gemId, gemData) and not added[gemId] and nameMatched then
 					addThisGem = true
 					if #tagsList > 0 then
 						for _, tag in ipairs(tagsList) do
@@ -357,7 +366,8 @@ function GemSelectClass:SortGemList(gemList)
 	local names = {}
 	for _, gemId in ipairs(gemList) do
 		local gem = gems[gemId]
-		names[gemId] = gem and gem.name or gemId
+		local gName = gem and gem.name or gemId
+		names[gemId] = (L10n and L10n.lang ~= "en") and L10n.Translate(gName) or gName
 	end
 	t_sort(gemList, function(a, b)
 		if sortCache.canSupport[a] == sortCache.canSupport[b] then

@@ -22,6 +22,10 @@ local function lastLine(str)
 	return str:sub(lastLineIndex, -1)
 end
 
+local function uiText(text)
+	return L10n and L10n.Translate(text) or text
+end
+
 local function newlineCount(str)
 	local count = 0
 	local lastLineIndex = 1
@@ -215,7 +219,7 @@ function EditClass:UpdateScrollBars()
 		self.controls.scrollBarH:SetContentDimension(DrawStringWidth(textHeight, self.font, self.buf) + 2, width - 18)
 		self.controls.scrollBarV:SetContentDimension(newlineCount(self.buf.."\n") * textHeight, height - (self.controls.scrollBarH.enabled and 18 or 4))
 	else
-		self.controls.scrollBarH:SetContentDimension(DrawStringWidth(textHeight, self.font, self.buf) + 2, width - 4 - (self.prompt and DrawStringWidth(textHeight, self.font, self.prompt) + textHeight/2 or 0))
+		self.controls.scrollBarH:SetContentDimension(DrawStringWidth(textHeight, self.font, self.buf) + 2, width - 4 - (self.prompt and DrawStringWidth(textHeight, self.font, uiText(self.prompt)) + textHeight/2 or 0))
 	end
 end
 
@@ -275,11 +279,11 @@ function EditClass:Draw(viewPort, noTooltip)
 	local textHeight = self.lineHeight or (height - 4)
 	if self.prompt then
 		if not enabled then
-			DrawString(textX, textY, "LEFT", textHeight, self.font, self.disableCol..self.prompt)
+			DrawString(textX, textY, "LEFT", textHeight, self.font, self.disableCol..uiText(self.prompt))
 		else
-			DrawString(textX, textY, "LEFT", textHeight, self.font, self.textCol..self.prompt..":")
+			DrawString(textX, textY, "LEFT", textHeight, self.font, self.textCol..uiText(self.prompt)..":")
 		end
-		textX = textX + DrawStringWidth(textHeight, self.font, self.prompt) + textHeight/2
+		textX = textX + DrawStringWidth(textHeight, self.font, uiText(self.prompt)) + textHeight/2
 	end
 	if enabled and mOver and not noTooltip then
 		SetDrawLayer(nil, 100)
@@ -296,7 +300,7 @@ function EditClass:Draw(viewPort, noTooltip)
 	if not enabled or not self.hasFocus then
 		if self.buf == '' and self.placeholder then
 			SetDrawColor(self.disableCol)
-			DrawString(-self.controls.scrollBarH.offset, -self.controls.scrollBarV.offset, "LEFT", textHeight, self.font, self.placeholder)
+			DrawString(-self.controls.scrollBarH.offset, -self.controls.scrollBarV.offset, "LEFT", textHeight, self.font, uiText(self.placeholder))
 		else
 			SetDrawColor(self.inactiveCol)
 			if self.inactiveText then
@@ -406,7 +410,7 @@ function EditClass:Draw(viewPort, noTooltip)
 	else
 		if self.buf == '' and self.placeholder then
 			SetDrawColor(self.disableCol)
-			DrawString(textX, textY, "LEFT", textHeight, self.font, self.placeholder)
+			DrawString(textX, textY, "LEFT", textHeight, self.font, uiText(self.placeholder))
 		end
 		local pre = self.textCol .. self.buf:sub(1, self.caret - 1)
 		local post = self.buf:sub(self.caret)
@@ -496,7 +500,7 @@ function EditClass:OnKeyDown(key, doubleClick)
 			local textY = y + 2
 			local textHeight = self.lineHeight or (height - 4)
 			if self.prompt then
-				textX = textX + DrawStringWidth(textHeight, self.font, self.prompt) + textHeight/2
+				textX = textX + DrawStringWidth(textHeight, self.font, uiText(self.prompt)) + textHeight/2
 			end
 			local cursorX, cursorY = GetCursorPos()
 			self.caret = DrawStringCursorIndex(textHeight, self.font, self.buf, cursorX - textX + self.controls.scrollBarH.offset, cursorY - textY + self.controls.scrollBarV.offset)
@@ -610,8 +614,10 @@ function EditClass:OnKeyDown(key, doubleClick)
 		if self.sel and self.sel ~= self.caret then
 			self:ReplaceSel("")
 		elseif self.caret > 1 then
-			local len = 1
+			local prev = utf8.next(self.buf, self.caret, -1) or 1
+			local len = self.caret - prev
 			if IsKeyDown("CTRL") then
+				len = 1
 				while self.caret - len > 1 and self.buf:sub(self.caret - len, self.caret - len):match("%s") and not self.buf:sub(self.caret - len - 1, self.caret - len - 1):match("\n") do
 					len = len + 1
 				end
@@ -635,8 +641,10 @@ function EditClass:OnKeyDown(key, doubleClick)
 		if self.sel and self.sel ~= self.caret then
 			self:ReplaceSel("")
 		elseif self.caret <= #self.buf then
-			local len = 1
+			local nxt = utf8.next(self.buf, self.caret, 1) or (#self.buf + 1)
+			local len = nxt - self.caret
 			if IsKeyDown("CTRL") then
+				len = 1
 				while self.caret + len <= #self.buf and self.buf:sub(self.caret + len - 1, self.caret + len - 1):match("%s") and not self.buf:sub(self.caret + len, self.caret + len):match("\n") do
 					len = len + 1
 				end
@@ -759,4 +767,22 @@ function EditClass:RestoreUndoState(state)
 		self.changeFunc(self.buf)
 	end
 	self.lastUndoState = state
+end
+
+-- The buffer is user text, so it must not be run through the interface dictionary;
+-- tooltips are interface text and are translated as usual.
+if L10n then
+	for _, name in ipairs({ "Draw", "OnKeyDown", "OnKeyUp", "OnChar", "UpdateScrollBars", "ScrollCaretIntoView", "MoveCaretVertically" }) do
+		local func = EditClass[name]
+		EditClass[name] = function(...)
+			return L10n.WithoutTranslation(func, ...)
+		end
+	end
+	local drawTooltip = EditClass.DrawTooltip
+	EditClass.DrawTooltip = function(...)
+		local suspend = L10n.suspend
+		L10n.suspend = 0
+		drawTooltip(...)
+		L10n.suspend = suspend
+	end
 end

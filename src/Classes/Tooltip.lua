@@ -158,8 +158,10 @@ function TooltipClass:CheckForUpdate(...)
 			doUpdate = true
 		end
 	end
-	if doUpdate or self.updateParams.notSupportedModTooltips ~= main.notSupportedModTooltips then
+	local curLang = L10n and L10n.lang or "en"
+	if doUpdate or self.updateParams.notSupportedModTooltips ~= main.notSupportedModTooltips or self.updateParams.lang ~= curLang then
 		self.updateParams.notSupportedModTooltips = main.notSupportedModTooltips
+		self.updateParams.lang = curLang
 		self:Clear()
 		return true
 	end
@@ -203,13 +205,19 @@ function TooltipClass:AddLine(size, text, font, background, modLine)
 		else
 			fontToUse = "VAR"
 		end
+		local startsNewCompareBlock = text:find("Equipping", 1, true) or text:find("Removing", 1, true)
+		if L10n and L10n:IsActive() then
+			text = L10n.Translate(text)
+		end
 		local activeColour
+		local firstLine = true
 		for line in s_gmatch(text .. "\n", "([^\n]*)\n") do
-			if line:match("^.*(Equipping)") == "Equipping" or line:match("^.*(Removing)") == "Removing" then
+			if (firstLine and startsNewCompareBlock) or line:match("^.*(Equipping)") == "Equipping" or line:match("^.*(Removing)") == "Removing" then
 				t_insert(self.blocks, { height = size + 2})
 			else
 				self.blocks[#self.blocks].height = self.blocks[#self.blocks].height + size + 2
 			end
+			firstLine = false
 			if self.maxWidth then
 				local rowStart = 1
 				for _, wrappedLine in ipairs(main:WrapString(line, size, self.maxWidth - H_PAD)) do

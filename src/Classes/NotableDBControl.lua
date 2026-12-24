@@ -112,7 +112,8 @@ function NotableDBClass:DoesNotableMatchFilters(node)
 		end
 	end
 
-	local searchStr = self.controls.search.buf:lower():gsub("[%-%.%+%[%]%$%^%%%?%*]", "%%%0")
+	local rawSearch = L10n and L10n.Lower(self.controls.search.buf) or self.controls.search.buf:lower()
+	local searchStr = rawSearch:gsub("[%-%.%+%[%]%$%^%%%?%*]", "%%%0")
 	if searchStr:match("%S") then
 		local found = false
 		local mode = self.controls.searchMode.selIndex
@@ -120,6 +121,11 @@ function NotableDBClass:DoesNotableMatchFilters(node)
 			local err, match = PCall(string.matchOrPattern, node.dn:lower(), searchStr)
 			if not err and match then
 				found = true
+			elseif L10n and L10n.lang ~= "en" then
+				err, match = PCall(string.matchOrPattern, L10n.Lower(L10n.Translate(node.dn)), searchStr)
+				if not err and match then
+					found = true
+				end
 			end
 		end
 		if mode == 1 or mode == 3 then
@@ -128,6 +134,12 @@ function NotableDBClass:DoesNotableMatchFilters(node)
 				if not err and match then
 					found = true
 					break
+				elseif L10n and L10n.lang ~= "en" then
+					err, match = PCall(string.matchOrPattern, L10n.Lower(L10n.Translate(line)), searchStr)
+					if not err and match then
+						found = true
+						break
+					end
 				end
 			end
 		end

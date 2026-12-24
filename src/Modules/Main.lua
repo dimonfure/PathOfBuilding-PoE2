@@ -15,6 +15,7 @@ local m_cos = math.cos
 local m_pi = math.pi
 
 LoadModule("GameVersions")
+LoadModule("Modules/L10n")
 LoadModule("Modules/Common")
 LoadModule("Modules/CalcFormat")
 LoadModule("Modules/Data")
