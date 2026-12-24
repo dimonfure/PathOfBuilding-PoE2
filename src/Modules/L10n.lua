@@ -389,6 +389,15 @@ local function translateCore(dict, core)
 			return statOut .. "."
 		end
 	end
+	-- Resource warnings end with a comma-separated skill list; translate the sentence
+	-- before the item-name comma heuristic treats the last skill as a base type.
+	if s_find(core, "^You do not have enough ") then
+		for _, rule in ipairs(dict.patterns) do
+			if s_find(core, rule[1]) then
+				return (core:gsub(rule[1], rule[2], 1))
+			end
+		end
+	end
 	-- Check comma-separated item names / gem tags / weapon requirements
 	local commaOut = translateCommaList(dict, core)
 	if commaOut then
@@ -451,26 +460,55 @@ local function translateLine(dict, line)
 	if not leadColor then
 		leadColor, rest = line:match("^(%^%d)(.+)$")
 	end
-	if leadColor and not s_find(rest, "^", 1, true) then
-		return leadColor .. translateSegment(dict, rest)
+	if leadColor then
+		-- Prefer a colour-preserving exact translation of the remainder, including inner colour codes
+		local restExact = dict.exact[rest]
+		if restExact then
+			return leadColor .. restExact
+		end
+		local restBase, restPunct = rest:match("^(.-)([:%?%.])$")
+		if restBase and restBase ~= "" then
+			restExact = dict.exact[restBase]
+			if restExact then
+				return leadColor .. restExact .. restPunct
+			end
+		end
+		if not s_find(rest, "^", 1, true) then
+			return leadColor .. translateSegment(dict, rest)
+		end
 	end
+
+	-- Whole-line patterns, including colour codes and variable numbers in tooltips
+	for _, rule in ipairs(dict.patterns) do
+		if s_find(line, rule[1]) then
+			return (line:gsub(rule[1], rule[2], 1))
+		end
+	end
+
+	-- Keyword colours inside the line (Burning, Life, etc.) must be kept.
+	-- Calc rows only wrap the label as "^7Label^7:", which is not a keyword colour.
+	local colorProbe = line:gsub("^%^x%x%x%x%x%x%x", ""):gsub("^%^%d", ""):gsub("%^x%x%x%x%x%x%x:?$", ""):gsub("%^%d:?$", "")
+	local hasKeywordColors = s_find(colorProbe, "^", 1, true) ~= nil
 
 	-- Multi-color line: also check if the stripped whole sentence is in stats/exact
 	-- (e.g. ConfigTab questions with colored keywords like "Is the enemy ^xFF5500Burning^7?")
-	local stripped = stripColorCodes(line)
-	local leadWs, strippedCore, trailWs = stripped:match("^(%s*)(.-)(%s*)$")
-	if strippedCore ~= "" then
-		local wholeExact = dict.exact[strippedCore] or translateStat(dict, strippedCore)
-		if wholeExact then
-			local firstEsc = line:match("^(%^x%x%x%x%x%x%x)") or line:match("^(%^%d)") or ""
-			return firstEsc .. leadWs .. wholeExact .. trailWs
-		end
-		local qBase, qPunct = strippedCore:match("^(.-)%s*([:%?])$")
-		if qBase and qBase ~= "" then
-			wholeExact = dict.exact[qBase] or translateStat(dict, qBase)
+	-- Skip this shortcut when keyword colours are present so the translation can keep them.
+	if not hasKeywordColors then
+		local stripped = stripColorCodes(line)
+		local leadWs, strippedCore, trailWs = stripped:match("^(%s*)(.-)(%s*)$")
+		if strippedCore ~= "" then
+			local wholeExact = dict.exact[strippedCore] or translateStat(dict, strippedCore)
 			if wholeExact then
 				local firstEsc = line:match("^(%^x%x%x%x%x%x%x)") or line:match("^(%^%d)") or ""
-				return firstEsc .. leadWs .. wholeExact .. qPunct .. trailWs
+				return firstEsc .. leadWs .. wholeExact .. trailWs
+			end
+			local qBase, qPunct = strippedCore:match("^(.-)%s*([:%?])$")
+			if qBase and qBase ~= "" then
+				wholeExact = dict.exact[qBase] or translateStat(dict, qBase)
+				if wholeExact then
+					local firstEsc = line:match("^(%^x%x%x%x%x%x%x)") or line:match("^(%^%d)") or ""
+					return firstEsc .. leadWs .. wholeExact .. qPunct .. trailWs
+				end
 			end
 		end
 	end
