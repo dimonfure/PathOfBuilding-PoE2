@@ -24,6 +24,9 @@ function GuidesTabClass:GuidesTab(build)
 	self.progress = ""
 	self.busy = false
 	self.changedText = ""
+	self.progressPercent = nil
+	self.progressMessage = ""
+	self.progressHoldUntil = nil
 
 	local prev
 	for i, site in ipairs(GuideSync.sites) do
@@ -65,7 +68,7 @@ function GuidesTabClass:GuidesTab(build)
 		return math.max(280, math.floor(self.width * 0.42))
 	end
 	self.controls.guideList.height = function()
-		return self.height - 140
+		return self.height - 140 - self:ProgressReserve()
 	end
 	self.controls.guideList.GetRowValue = function(_, column, _, value)
 		if column ~= 1 or not value then
@@ -211,7 +214,7 @@ function GuidesTabClass:DrawDetailCard()
 	local x = (self.x or 0) + listW + 16
 	local y = (self.y or 0) + 72 + 20 * 4 + 6 * 4 + 10
 	local w = math.max(180, (self.x or 0) + self.width - x - 16)
-	local h = math.max(120, (self.y or 0) + self.height - y - 48)
+	local h = math.max(120, (self.y or 0) + self.height - y - 48 - self:ProgressReserve())
 	SetDrawColor(0.55, 0.55, 0.55)
 	DrawImage(nil, x, y, w, h)
 	SetDrawColor(0.08, 0.08, 0.08)
@@ -299,11 +302,60 @@ function GuidesTabClass:OpenRenamePopup()
 	main:OpenPopup(360, 110, "Переименовать гайд", controls, "ok", "name", "cancel")
 end
 
+function GuidesTabClass:ProgressReserve()
+	return self:ShowProgressBar() and 22 or 0
+end
+
+function GuidesTabClass:ShowProgressBar()
+	if self.busy then
+		return true
+	end
+	return self.progressHoldUntil and GetTime() < self.progressHoldUntil
+end
+
+function GuidesTabClass:UpdateProgressFromFile()
+	local text = GuideSync.ReadProgress()
+	local percent, message = GuideSync.ParseProgress(text)
+	if percent then
+		self.progressPercent = math.max(0, math.min(100, percent))
+		self.progressMessage = message or ""
+		if self.progressMessage ~= "" then
+			self.progress = string.format("%d%% · %s", self.progressPercent, self.progressMessage)
+		else
+			self.progress = string.format("%d%%", self.progressPercent)
+		end
+		return
+	end
+	local line = trim(text)
+	if line ~= "" and not line:match("^%{") then
+		self.progress = line
+	end
+end
+
 function GuidesTabClass:SetBusy(busy, text)
 	self.busy = busy
 	self.progress = text or self.progress
+	if busy then
+		self.progressPercent = 0
+		self.progressMessage = text or ""
+		self.progressHoldUntil = nil
+	end
 	self.controls.refresh.enabled = not busy
 	self.controls.add.enabled = not busy
+end
+
+function GuidesTabClass:FinishBusy(ok, text)
+	if ok then
+		self.progressPercent = 100
+		self.progressMessage = text or "Готово"
+		self.progressHoldUntil = GetTime() + 1600
+		self.progress = string.format("100%% · %s", self.progressMessage)
+	else
+		self.progressHoldUntil = nil
+		self.progressPercent = nil
+		self.progressMessage = ""
+	end
+	self:SetBusy(false, ok and self.progress or text)
 end
 
 function GuidesTabClass:RunCli(args, doneText)
@@ -312,7 +364,7 @@ function GuidesTabClass:RunCli(args, doneText)
 	end
 	self:SetBusy(true, "Запуск guide_sync...")
 	GuideSync.RunBackground(args, function(ok, log)
-		self:SetBusy(false, ok and (doneText or "Готово") or ("Ошибка: " .. tostring(log or "")))
+		self:FinishBusy(ok, ok and (doneText or "Готово") or ("Ошибка: " .. tostring(log or "")))
 		self:RefreshList()
 	end)
 end
@@ -347,27 +399,60 @@ function GuidesTabClass:OpenSelected()
 	end
 end
 
+local function metaText(value)
+	if type(value) ~= "string" then
+		return ""
+	end
+	return trim(value)
+end
+
+local function isPlannerUrl(url)
+	local lower = (url or ""):lower()
+	return lower:find("maxroll.gg/poe2/planner", 1, true) ~= nil
+end
+
+local function canImportUrl(url)
+	if url == "" or isPlannerUrl(url) then
+		return false
+	end
+	if buildSites and buildSites.websiteList then
+		for _, site in ipairs(buildSites.websiteList) do
+			if url:match(site.matchURL) then
+				return true
+			end
+		end
+	end
+	return false
+end
+
+local function sendToImport(tab, text)
+	tab.build.viewMode = "IMPORT"
+	tab.build.importTab.controls.importCodeIn:SetText(text, true)
+	tab.build.importTab:SelectControl(tab.build.importTab.controls.importCodeIn)
+end
+
 function GuidesTabClass:ImportSelectedBuild()
 	if not self.selected then
 		return
 	end
 	local meta = self.selected.meta or GuideSync.LoadMeta(self.selected.id)
-	local code = meta.pob_code
-	local url = meta.pob_url or meta.planner_url
-	if type(code) == "string" and code ~= "" then
-		self.build.viewMode = "IMPORT"
-		self.build.importTab.controls.importCodeIn:SetText(code, true)
-		self.build.importTab:SelectControl(self.build.importTab.controls.importCodeIn)
+	local code = metaText(meta.pob_code)
+	if code ~= "" then
+		sendToImport(self, code)
 		return
 	end
-	if type(url) == "string" and url ~= "" then
-		if url:find("pobb.in", 1, true) or url:find("pastebin.com", 1, true) or url:find("poe.ninja", 1, true) or url:find("maxroll.gg", 1, true) then
-			self.build.viewMode = "IMPORT"
-			self.build.importTab.controls.importCodeIn:SetText(url, true)
-			self.build.importTab:SelectControl(self.build.importTab.controls.importCodeIn)
+	local pobUrl = metaText(meta.pob_url)
+	if pobUrl ~= "" then
+		if canImportUrl(pobUrl) then
+			sendToImport(self, pobUrl)
 		else
-			OpenURL(url)
+			OpenURL(pobUrl)
 		end
+		return
+	end
+	local plannerUrl = metaText(meta.planner_url)
+	if plannerUrl ~= "" then
+		OpenURL(plannerUrl)
 		return
 	end
 	self.progress = "В meta.json нет ссылки или кода билда"
@@ -489,12 +574,12 @@ function GuidesTabClass:SubmitAdd(controls, translateNow)
 	self:SetBusy(true, "Добавление гайда...")
 	GuideSync.RunBackground(addArgs, function(ok, log)
 		if not ok then
-			self:SetBusy(false, "Ошибка: " .. tostring(log or ""))
+			self:FinishBusy(false, "Ошибка: " .. tostring(log or ""))
 			self:RefreshList()
 			return
 		end
 		if not translateNow then
-			self:SetBusy(false, "Гайд поставлен в очередь")
+			self:FinishBusy(true, "Гайд поставлен в очередь")
 			self.site = site
 			self:RefreshList()
 			return
@@ -511,10 +596,44 @@ function GuidesTabClass:SubmitAdd(controls, translateNow)
 			t_insert(syncArgs, pastedPath)
 		end
 		GuideSync.RunBackground(syncArgs, function(syncOk, syncLog)
-			self:SetBusy(false, syncOk and "Перевод завершён" or ("Ошибка: " .. tostring(syncLog or "")))
+			self:FinishBusy(syncOk, syncOk and "Перевод завершён" or ("Ошибка: " .. tostring(syncLog or "")))
 			self.site = site
 			self:RefreshList()
 		end)
+	end)
+end
+
+function GuidesTabClass:RefreshOllamaModels(controls)
+	if not controls or not controls.modelDrop then
+		return
+	end
+	self.ollamaFetchId = (self.ollamaFetchId or 0) + 1
+	local fetchId = self.ollamaFetchId
+	controls.status.label = "^7Загрузка моделей Ollama..."
+	GuideSync.FetchOllamaModels(trim(controls.url.buf), function(ok, detail)
+		if fetchId ~= self.ollamaFetchId or not main.popups[1] then
+			return
+		end
+		if not ok then
+			controls.modelDrop:SetList({ trim(controls.model.buf) ~= "" and trim(controls.model.buf) or "Нет моделей" })
+			controls.status.label = "^1Ollama не отвечает: " .. tostring(detail or "")
+			return
+		end
+		local names = detail or { }
+		if #names == 0 then
+			controls.modelDrop:SetList({ "Нет моделей" })
+			controls.status.label = "^7Ollama не вернула модели"
+			return
+		end
+		controls.modelDrop:SetList(names)
+		local current = trim(controls.model.buf)
+		for i, name in ipairs(names) do
+			if name == current then
+				controls.modelDrop:SetSel(i, true)
+				break
+			end
+		end
+		controls.status.label = "^2Модели Ollama загружены"
 	end)
 end
 
@@ -525,10 +644,18 @@ function GuidesTabClass:OpenSettingsPopup()
 	controls.url = new("EditControl"):EditControl(nil, { 0, 36, 420, 20 }, cfg.base_url, nil, nil, nil, nil)
 	controls.modelLabel = new("LabelControl"):LabelControl(nil, { 0, 62, 0, 16 }, "^7model:")
 	controls.model = new("EditControl"):EditControl(nil, { 0, 80, 420, 20 }, cfg.model, nil, nil, nil, nil)
-	controls.keyLabel = new("LabelControl"):LabelControl(nil, { 0, 106, 0, 16 }, "^7api_key:")
-	controls.key = new("EditControl"):EditControl(nil, { 0, 124, 420, 20 }, cfg.api_key, nil, nil, nil, nil)
-	controls.status = new("LabelControl"):LabelControl(nil, { 0, 150, 0, 16 }, "")
-	controls.check = new("ButtonControl"):ButtonControl(nil, { -110, 176, 150, 20 }, "Проверить Ollama", function()
+	controls.modelDrop = new("DropDownControl"):DropDownControl(nil, { -44, 106, 328, 20 }, { cfg.model }, function(_, value)
+		if type(value) == "string" and value ~= "" and value ~= "Нет моделей" then
+			controls.model:SetText(value, true)
+		end
+	end)
+	controls.modelRefresh = new("ButtonControl"):ButtonControl(nil, { 196, 106, 84, 20 }, "Обновить", function()
+		self:RefreshOllamaModels(controls)
+	end)
+	controls.keyLabel = new("LabelControl"):LabelControl(nil, { 0, 132, 0, 16 }, "^7api_key:")
+	controls.key = new("EditControl"):EditControl(nil, { 0, 150, 420, 20 }, cfg.api_key, nil, nil, nil, nil)
+	controls.status = new("LabelControl"):LabelControl(nil, { 0, 176, 0, 16 }, "")
+	controls.check = new("ButtonControl"):ButtonControl(nil, { -110, 202, 150, 20 }, "Проверить Ollama", function()
 		controls.status.label = "^7Проверка Ollama..."
 		GuideSync.CheckOllama(function(ok, detail)
 			if ok then
@@ -538,23 +665,46 @@ function GuidesTabClass:OpenSettingsPopup()
 			end
 		end)
 	end)
-	controls.install = new("ButtonControl"):ButtonControl(nil, { 60, 176, 150, 20 }, "Установить Ollama", function()
+	controls.install = new("ButtonControl"):ButtonControl(nil, { 60, 202, 150, 20 }, "Установить Ollama", function()
 		GuideSync.OpenOllamaInstall()
 		controls.status.label = "^7Открыта страница загрузки Ollama"
 	end)
-	controls.save = new("ButtonControl"):ButtonControl(nil, { -50, 208, 80, 20 }, "Сохранить", function()
+	controls.save = new("ButtonControl"):ButtonControl(nil, { -50, 234, 80, 20 }, "Сохранить", function()
 		GuideSync.SaveConfig({
 			base_url = trim(controls.url.buf),
 			model = trim(controls.model.buf),
 			api_key = controls.key.buf or "",
 		})
+		self.ollamaFetchId = (self.ollamaFetchId or 0) + 1
 		main:ClosePopup()
 		self.progress = "Настройки перевода сохранены"
 	end)
-	controls.cancel = new("ButtonControl"):ButtonControl(nil, { 50, 208, 80, 20 }, "Отмена", function()
+	controls.cancel = new("ButtonControl"):ButtonControl(nil, { 50, 234, 80, 20 }, "Отмена", function()
+		self.ollamaFetchId = (self.ollamaFetchId or 0) + 1
 		main:ClosePopup()
 	end)
-	main:OpenPopup(460, 246, "Настройки перевода", controls, "save", "url", "cancel")
+	main:OpenPopup(460, 272, "Настройки перевода", controls, "save", "url", "cancel")
+	self:RefreshOllamaModels(controls)
+end
+
+function GuidesTabClass:DrawProgressBar()
+	if not self:ShowProgressBar() then
+		self.progressHoldUntil = nil
+		return
+	end
+	local x = (self.x or 0) + 8
+	local y = (self.y or 0) + self.height - 30
+	local w = math.max(40, self.width - 16)
+	local h = 12
+	local pct = math.max(0, math.min(100, self.progressPercent or 0))
+	SetDrawColor(0.28, 0.28, 0.28)
+	DrawImage(nil, x, y, w, h)
+	SetDrawColor(0.10, 0.10, 0.10)
+	DrawImage(nil, x + 1, y + 1, w - 2, h - 2)
+	if pct > 0 then
+		SetDrawColor(0.32, 0.72, 0.42)
+		DrawImage(nil, x + 1, y + 1, math.max(1, math.floor((w - 2) * pct / 100)), h - 2)
+	end
 end
 
 function GuidesTabClass:Draw(viewPort, inputEvents)
@@ -564,9 +714,12 @@ function GuidesTabClass:Draw(viewPort, inputEvents)
 	self.height = viewPort.height
 
 	if self.busy then
-		local line = trim(GuideSync.ReadProgress())
-		if line ~= "" then
-			self.progress = line
+		self:UpdateProgressFromFile()
+	elseif self.progressHoldUntil and GetTime() >= self.progressHoldUntil then
+		self.progressHoldUntil = nil
+		self.progressPercent = nil
+		if self.progressMessage ~= "" then
+			self.progress = self.progressMessage
 		end
 	end
 
@@ -582,4 +735,5 @@ function GuidesTabClass:Draw(viewPort, inputEvents)
 	main:DrawBackground(viewPort)
 	self:DrawControls(viewPort)
 	self:DrawDetailCard()
+	self:DrawProgressBar()
 end

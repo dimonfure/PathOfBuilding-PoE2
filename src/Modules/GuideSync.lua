@@ -22,10 +22,6 @@ local function slash(path)
 	return (path or ""):gsub("\\", "/")
 end
 
-local function winSlash(path)
-	return (path or ""):gsub("/", "\\")
-end
-
 local function fileExists(path)
 	local f = io.open(path, "rb")
 	if f then
@@ -238,37 +234,22 @@ function GuideSync.RemoveGuide(guideId)
 end
 
 function GuideSync.BrowseGuideFile()
-	if package.config:sub(1, 1) ~= "\\" then
-		return nil, "Выбор файла доступен в Windows"
+	local cli = GuideSync.FindCli()
+	if not cli then
+		return nil, "Не найден tools/guide_sync или guide_sync.exe"
 	end
-	local outPath = GuideSync.RepoRoot() .. "/tools/guide_sync/.browse-path.txt"
-	os.remove(outPath)
-	local scriptPath = GuideSync.RepoRoot() .. "/tools/guide_sync/.browse.ps1"
-	local escapedOut = winSlash(outPath):gsub("'", "''")
-	local script = table.concat({
-		"Add-Type -AssemblyName System.Windows.Forms",
-		"$dialog = New-Object System.Windows.Forms.OpenFileDialog",
-		"$dialog.Filter = 'HTML files (*.html;*.mhtml;*.htm)|*.html;*.mhtml;*.htm'",
-		"$dialog.Title = 'Выберите файл гайда'",
-		"$dialog.Multiselect = $false",
-		"$owner = New-Object System.Windows.Forms.Form",
-		"$owner.TopMost = $true",
-		"if ($dialog.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) {",
-		"  [System.IO.File]::WriteAllText('" .. escapedOut .. "', $dialog.FileName)",
-		"}",
-	}, "\r\n")
-	if not GuideSync.WriteFile(scriptPath, script) then
+	local pipe = io.popen(cli .. " browse", "r")
+	if not pipe then
 		return nil, "Не удалось открыть диалог выбора файла"
 	end
-	local winScript = winSlash(scriptPath)
-	os.execute('powershell -NoProfile -STA -WindowStyle Hidden -ExecutionPolicy Bypass -File "' .. winScript .. '"')
-	local chosen = GuideSync.ReadFile(outPath)
-	os.remove(outPath)
-	os.remove(scriptPath)
-	if not chosen then
-		return nil
+	local chosen = pipe:read("*a") or ""
+	pipe:close()
+	chosen = chosen:gsub("[\r\n]+$", "")
+	if chosen:find("[\r\n]") then
+		chosen = chosen:match("([^\r\n]+)$") or chosen
+		chosen = chosen:gsub("[\r\n]+$", "")
 	end
-	chosen = chosen:gsub("^\239\187\191", ""):gsub("^%s+", ""):gsub("%s+$", "")
+	chosen = chosen:gsub("^%s+", ""):gsub("%s+$", "")
 	if chosen == "" then
 		return nil
 	end
@@ -379,6 +360,65 @@ function GuideSync.BuildCommand(args)
 	return table.concat(parts, " ")
 end
 
+local EXIT_MARK = "__GUIDE_SYNC_EXIT:"
+
+function GuideSync.WrapCliCommand(cmd)
+	if package.config:sub(1, 1) == "\\" then
+		return 'cmd /C "' .. cmd .. ' 2>&1 & echo ' .. EXIT_MARK .. '%ERRORLEVEL%"'
+	end
+	return cmd .. ' 2>&1; printf "\\n' .. EXIT_MARK .. '%s\\n" $?'
+end
+
+local function lastJsonLine(log)
+	local last
+	for line in ((log or "") .. "\n"):gmatch("(.-)\n") do
+		local trimmed = line:gsub("\r", ""):match("^%s*(.-)%s*$")
+		if trimmed:sub(1, 1) == "{" and trimmed:sub(-1) == "}" then
+			last = trimmed
+		end
+	end
+	return last
+end
+
+local function cliErrorMessage(data, log)
+	if type(data) == "table" then
+		if type(data.error) == "string" and data.error ~= "" then
+			return data.error
+		end
+		if type(data.results) == "table" then
+			for _, item in ipairs(data.results) do
+				if type(item) == "table" and item.ok == false and item.error then
+					local id = item.id and (tostring(item.id) .. ": ") or ""
+					return id .. tostring(item.error)
+				end
+			end
+		end
+	end
+	return log
+end
+
+function GuideSync.CheckCliResult(log, exitCode)
+	log = (log or ""):gsub("%s+$", "")
+	if log == "" then
+		return false, "guide_sync не вернул данные"
+	end
+	local payload = lastJsonLine(log)
+	if not payload then
+		return false, log
+	end
+	local data = dkjson.decode(payload)
+	if type(data) ~= "table" then
+		return false, "Некорректный JSON от guide_sync"
+	end
+	if data.ok == false or (exitCode and exitCode ~= 0) then
+		return false, cliErrorMessage(data, log)
+	end
+	if exitCode == nil then
+		return false, "Не удалось получить код завершения guide_sync"
+	end
+	return true, log
+end
+
 local RUNNER = [[
 	local cmd, progressFile = ...
 	local function writeProgress(text)
@@ -389,21 +429,27 @@ local RUNNER = [[
 		end
 	end
 	writeProgress("Запуск...")
-	local pipe = io.popen(cmd .. " 2>&1", "r")
+	local pipe = io.popen(cmd, "r")
 	if not pipe then
 		writeProgress("Не удалось запустить guide_sync")
-		return false, "Не удалось запустить guide_sync"
+		return "", nil
 	end
 	local lines = { }
+	local exitCode
 	for line in pipe:lines() do
-		lines[#lines + 1] = line
-		writeProgress(line)
+		line = (line or ""):gsub("\r", "")
+		local code = line:match("^__GUIDE_SYNC_EXIT:(%d+)%s*$")
+		if code then
+			exitCode = tonumber(code)
+		else
+			lines[#lines + 1] = line
+			writeProgress(line)
+		end
 	end
 	pipe:close()
 	local log = table.concat(lines, "\n")
 	writeProgress(lines[#lines] or "Готово")
-	local failed = log:find("%[err%]") or log:find('"ok": false') or log:find("Unknown guide") or log:find("already exists") or log:find("not found") or log:find("No such file")
-	return not failed, log
+	return log, exitCode
 ]]
 
 function GuideSync.RunBackground(args, callback)
@@ -416,16 +462,17 @@ function GuideSync.RunBackground(args, callback)
 	end
 	local progressFile = GuideSync.ProgressPath()
 	GuideSync.WriteFile(progressFile, "Запуск...\n")
-	local id = LaunchSubScript(RUNNER, "", "", cmd, progressFile)
+	local id = LaunchSubScript(RUNNER, "", "", GuideSync.WrapCliCommand(cmd), progressFile)
 	if not id then
 		if callback then
 			callback(false, "Не удалось запустить фоновый поток")
 		end
 		return nil, "Не удалось запустить фоновый поток"
 	end
-	launch:RegisterSubScript(id, function(ok, log)
+	launch:RegisterSubScript(id, function(log, exitCode)
+		local ok, detail = GuideSync.CheckCliResult(log, exitCode)
 		if callback then
-			callback(ok, log)
+			callback(ok, detail)
 		end
 	end)
 	return id
@@ -433,6 +480,18 @@ end
 
 function GuideSync.ReadProgress()
 	return GuideSync.ReadFile(GuideSync.ProgressPath()) or ""
+end
+
+function GuideSync.ParseProgress(text)
+	local percent, message
+	for line in ((text or "") .. "\n"):gmatch("(.-)\n") do
+		local pct, msg = line:gsub("\r", ""):match("^%[%s*(%d+)%%%]%s*(.-)%s*$")
+		if pct then
+			percent = tonumber(pct)
+			message = msg
+		end
+	end
+	return percent, message
 end
 
 function GuideSync.OpenGuideHtml(htmlPath)
@@ -477,6 +536,76 @@ function GuideSync.OpenGuideHtml(htmlPath)
 		return false, err
 	end
 	return true
+end
+
+function GuideSync.OllamaTagsUrl(baseUrl)
+	local url = (baseUrl or ""):gsub("^%s+", ""):gsub("%s+$", ""):gsub("/+$", "")
+	if url == "" then
+		url = "http://localhost:11434/v1"
+	end
+	if url:match("/api/tags$") then
+		return url
+	end
+	url = url:gsub("/v1$", "")
+	return url .. "/api/tags"
+end
+
+function GuideSync.FetchOllamaModels(baseUrl, callback)
+	local tagsUrl = GuideSync.OllamaTagsUrl(baseUrl)
+	local script = [[
+		local url = ...
+		local curl = require("lcurl.safe")
+		local easy = curl.easy()
+		easy:setopt_url(url)
+		easy:setopt_timeout(2)
+		local body = { }
+		easy:setopt_writefunction(function(data)
+			body[#body + 1] = data
+			return true
+		end)
+		local _, err = easy:perform()
+		local code = easy:getinfo(curl.INFO_RESPONSE_CODE)
+		easy:close()
+		if err then
+			return false, err:msg()
+		end
+		if code ~= 200 then
+			return false, "HTTP " .. tostring(code)
+		end
+		return true, table.concat(body)
+	]]
+	local id = LaunchSubScript(script, "", "", tagsUrl)
+	if not id then
+		if callback then
+			callback(false, "Не удалось запросить список моделей")
+		end
+		return
+	end
+	launch:RegisterSubScript(id, function(ok, detail)
+		if not callback then
+			return
+		end
+		if not ok then
+			callback(false, detail)
+			return
+		end
+		local data = dkjson.decode(detail or "")
+		if type(data) ~= "table" or type(data.models) ~= "table" then
+			callback(false, "Некорректный ответ Ollama")
+			return
+		end
+		local names = { }
+		local seen = { }
+		for _, item in ipairs(data.models) do
+			local name = type(item) == "table" and (item.name or item.model) or item
+			if type(name) == "string" and name ~= "" and not seen[name] then
+				seen[name] = true
+				names[#names + 1] = name
+			end
+		end
+		table.sort(names)
+		callback(true, names)
+	end)
 end
 
 function GuideSync.CheckOllama(callback)
