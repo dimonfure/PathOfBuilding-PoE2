@@ -22,6 +22,10 @@ local function slash(path)
 	return (path or ""):gsub("\\", "/")
 end
 
+local function winSlash(path)
+	return (path or ""):gsub("/", "\\")
+end
+
 local function fileExists(path)
 	local f = io.open(path, "rb")
 	if f then
@@ -154,6 +158,85 @@ function GuideSync.RenameGuide(guideId, newTitle)
 	return true
 end
 
+local function loadGuidesDoc()
+	local path = GuideSync.GuidesJsonPath()
+	local data = GuideSync.LoadJson(path, { guides = { } })
+	local guides = data.guides
+	if not guides and type(data) == "table" and data[1] then
+		guides = data
+		data = { guides = guides }
+	end
+	if not guides then
+		return nil, nil, "Не удалось прочитать guides.json"
+	end
+	data.guides = guides
+	return path, data
+end
+
+local function saveGuidesDoc(path, data)
+	if not GuideSync.SaveJson(path, { guides = data.guides }) then
+		return false, "Не удалось сохранить guides.json"
+	end
+	return true
+end
+
+function GuideSync.SetGuidePaused(guideId, paused)
+	if not guideId then
+		return false, "Гайд не найден"
+	end
+	local path, data, err = loadGuidesDoc()
+	if not path then
+		return false, err
+	end
+	local found = false
+	for _, item in ipairs(data.guides) do
+		if item.id == guideId then
+			item.status = paused and "paused" or "active"
+			found = true
+			break
+		end
+	end
+	if not found then
+		return false, "Гайд не найден"
+	end
+	return saveGuidesDoc(path, data)
+end
+
+function GuideSync.RemoveGuide(guideId)
+	if not guideId then
+		return false, "Гайд не найден"
+	end
+	local path, data, err = loadGuidesDoc()
+	if not path then
+		return false, err
+	end
+	local kept = { }
+	local found = false
+	for _, item in ipairs(data.guides) do
+		if item.id == guideId then
+			found = true
+		else
+			kept[#kept + 1] = item
+		end
+	end
+	if not found then
+		return false, "Гайд не найден"
+	end
+	data.guides = kept
+	local ok, saveErr = saveGuidesDoc(path, data)
+	if not ok then
+		return false, saveErr
+	end
+	local dir = GuideSync.GuideDir(guideId)
+	os.remove(dir .. "/guide.html")
+	os.remove(dir .. "/guide_en.html")
+	os.remove(dir .. "/meta.json")
+	os.remove(dir .. "/guide.html.bak")
+	os.remove(dir .. "/guide_en.html.bak")
+	os.remove(dir .. "/meta.json.bak")
+	return true
+end
+
 function GuideSync.BrowseGuideFile()
 	if package.config:sub(1, 1) ~= "\\" then
 		return nil, "Выбор файла доступен в Windows"
@@ -161,28 +244,24 @@ function GuideSync.BrowseGuideFile()
 	local outPath = GuideSync.RepoRoot() .. "/tools/guide_sync/.browse-path.txt"
 	os.remove(outPath)
 	local scriptPath = GuideSync.RepoRoot() .. "/tools/guide_sync/.browse.ps1"
-	local escapedOut = outPath:gsub("'", "''")
+	local escapedOut = winSlash(outPath):gsub("'", "''")
 	local script = table.concat({
 		"Add-Type -AssemblyName System.Windows.Forms",
 		"$dialog = New-Object System.Windows.Forms.OpenFileDialog",
 		"$dialog.Filter = 'HTML files (*.html;*.mhtml;*.htm)|*.html;*.mhtml;*.htm'",
 		"$dialog.Title = 'Выберите файл гайда'",
 		"$dialog.Multiselect = $false",
-		"if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {",
+		"$owner = New-Object System.Windows.Forms.Form",
+		"$owner.TopMost = $true",
+		"if ($dialog.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) {",
 		"  [System.IO.File]::WriteAllText('" .. escapedOut .. "', $dialog.FileName)",
 		"}",
 	}, "\r\n")
 	if not GuideSync.WriteFile(scriptPath, script) then
 		return nil, "Не удалось открыть диалог выбора файла"
 	end
-	local cmd = 'powershell -NoProfile -STA -ExecutionPolicy Bypass -File "' .. scriptPath .. '"'
-	local pipe = io.popen(cmd .. " 2>&1", "r")
-	if pipe then
-		pipe:read("*a")
-		pipe:close()
-	else
-		os.execute(cmd)
-	end
+	local winScript = winSlash(scriptPath)
+	os.execute('powershell -NoProfile -STA -WindowStyle Hidden -ExecutionPolicy Bypass -File "' .. winScript .. '"')
 	local chosen = GuideSync.ReadFile(outPath)
 	os.remove(outPath)
 	os.remove(scriptPath)
@@ -358,7 +437,7 @@ end
 
 function GuideSync.OpenGuideHtml(htmlPath)
 	if not fileExists(htmlPath) then
-		return false, "Файл гайда не найден"
+		return false, "Гайд ещё не скачан — нажмите «Обновить»"
 	end
 	local urlPath = slash(htmlPath)
 	if urlPath:match("^%a:/") then

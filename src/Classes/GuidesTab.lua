@@ -130,7 +130,7 @@ function GuidesTabClass:GuidesTab(build)
 	self.controls.delete.enabled = function() return self.selected ~= nil end
 	self.controls.export.enabled = function() return self.selected ~= nil end
 	self.controls.importPack.enabled = function() return self.selected ~= nil end
-	self.controls.progress = new("LabelControl"):LabelControl({ "BOTTOMLEFT", self, "BOTTOMLEFT" }, { 8, -8, 0, 32 }, function()
+	self.controls.progress = new("LabelControl"):LabelControl({ "BOTTOMLEFT", self, "BOTTOMLEFT" }, { 8, -8, 0, 14 }, function()
 		return self.progress ~= "" and ("^7" .. self.progress) or ""
 	end)
 	self.controls.progress.width = function()
@@ -335,6 +335,12 @@ function GuidesTabClass:OpenSelected()
 	end
 	local name = self:EnglishUi() and "/guide_en.html" or "/guide.html"
 	local path = GuideSync.GuideDir(self.selected.id) .. name
+	local file = io.open(path, "rb")
+	if not file then
+		self.progress = "Гайд ещё не скачан — нажмите «Обновить»"
+		return
+	end
+	file:close()
 	local ok, err = GuideSync.OpenGuideHtml(path)
 	if not ok then
 		self.progress = err or "Не удалось открыть гайд"
@@ -371,11 +377,14 @@ function GuidesTabClass:TogglePause()
 	if not self.selected then
 		return
 	end
-	local args = { "pause", "--id", self.selected.id }
-	if self.selected.status == "paused" then
-		t_insert(args, "--resume")
+	local paused = self.selected.status ~= "paused"
+	local ok, err = GuideSync.SetGuidePaused(self.selected.id, paused)
+	if not ok then
+		self.progress = err or "Не удалось обновить статус"
+		return
 	end
-	self:RunCli(args, "Статус обновлён")
+	self.progress = "Статус обновлён"
+	self:RefreshList()
 end
 
 function GuidesTabClass:DeleteSelected()
@@ -384,23 +393,14 @@ function GuidesTabClass:DeleteSelected()
 	end
 	local id = self.selected.id
 	main:OpenConfirmPopup("Удалить гайд", "Удалить гайд " .. id .. "?", "Удалить", function()
-		if self.busy then
-			return
+		local ok, err = GuideSync.RemoveGuide(id)
+		if ok then
+			self.selected = nil
+			self.progress = "Гайд удалён"
+		else
+			self.progress = err or "Не удалось удалить гайд"
 		end
-		self:SetBusy(true, "Удаление гайда...")
-		GuideSync.RunBackground({ "remove", "--id", id }, function(ok, log)
-			if ok then
-				local dir = GuideSync.GuideDir(id)
-				os.remove(dir .. "/guide.html")
-				os.remove(dir .. "/guide_en.html")
-				os.remove(dir .. "/meta.json")
-				os.remove(dir .. "/guide.html.bak")
-				os.remove(dir .. "/guide_en.html.bak")
-				os.remove(dir .. "/meta.json.bak")
-			end
-			self:SetBusy(false, ok and "Гайд удалён" or ("Ошибка: " .. tostring(log or "")))
-			self:RefreshList()
-		end)
+		self:RefreshList()
 	end)
 end
 
