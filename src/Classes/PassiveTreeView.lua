@@ -1780,6 +1780,9 @@ function PassiveTreeViewClass:AddNodeName(tooltip, node, build)
 	end
 	tooltip.center = true
 	tooltip:AddLine(24, launch.devModeAlt and (node.iname .. " ["..node.id.."]") or nodeName, "FONTIN")
+	if L10n and L10n.AddEnglishOriginal then
+		L10n.AddEnglishOriginal(tooltip, 14, node.dn or node.name)
+	end
 	tooltip.center = false
 	if launch.devModeAlt and node.id > 65535 then
 		-- Decompose cluster node Id

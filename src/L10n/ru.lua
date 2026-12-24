@@ -113,6 +113,7 @@ local exact = {
 	["Calcs"] = "Расчёты",
 	["Party"] = "Группа",
 	["Compare"] = "Сравнение",
+	["Guides"] = "Гайды",
 	["Main Skill"] = "Основное умение",
 	["Stages"] = "Стадии",
 	["Mines"] = "Мины",
@@ -1413,6 +1414,7 @@ local exact = {
 
 	-- Language toggle
 	["Interface language"] = "Язык интерфейса",
+	["Show English original:"] = "Показывать английский оригинал:",
 }
 
 local function T(text)

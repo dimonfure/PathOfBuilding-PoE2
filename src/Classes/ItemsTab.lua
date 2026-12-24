@@ -1655,6 +1655,9 @@ function ItemsTabClass:Draw(viewPort, inputEvents)
 	self.controls.setSelect:SetList(newItemList)
 
 	if self.displayItem then
+		if self.displayItemTooltip:CheckForUpdate(self.displayItem, self.build.outputRevision) then
+			self:UpdateDisplayItemTooltip()
+		end
 		local x, y = self.controls.displayItemTooltipAnchor:GetPos()
 		self.displayItemTooltip:Draw(x, y, nil, nil, viewPort)
 
@@ -3946,6 +3949,9 @@ function ItemsTabClass:AddItemTooltip(tooltip, item, slot, dbMode, maxWidth)
 	-- Shared items can use old base names that no longer exist. Add a tooltip so they can be copied or removed without causing a crash.
 	if not item.base or not item.baseName then
 		tooltip:AddLine(fontSizeTitle, rarityCode..(item.title or item.name or "Unknown Item"), "FONTIN SC")
+		if L10n and L10n.AddEnglishOriginal then
+			L10n.AddEnglishOriginal(tooltip, fontSizeBig, item.title or item.name)
+		end
 		tooltip:AddSeparator(30)
 		tooltip:AddLine(fontSizeTitle, colorCodes.NEGATIVE.."Item base is not supported by the current version.", "FONTIN SC")
 		return
@@ -3954,8 +3960,17 @@ function ItemsTabClass:AddItemTooltip(tooltip, item, slot, dbMode, maxWidth)
 	if item.title then
 		tooltip:AddLine(fontSizeTitle, rarityCode..item.title, "FONTIN SC")
 		tooltip:AddLine(fontSizeTitle, rarityCode..item.baseName:gsub(" %(.+%)",""), "FONTIN SC")
+		if L10n and L10n.AddEnglishOriginal then
+			L10n.AddEnglishOriginal(tooltip, fontSizeBig, item.title)
+			if item.baseName and item.baseName ~= item.title then
+				L10n.AddEnglishOriginal(tooltip, fontSizeBig, item.baseName:gsub(" %(.+%)",""))
+			end
+		end
 	else
 		tooltip:AddLine(fontSizeTitle, rarityCode..item.namePrefix..item.baseName:gsub(" %(.+%)","")..item.nameSuffix, "FONTIN SC")
+		if L10n and L10n.AddEnglishOriginal then
+			L10n.AddEnglishOriginal(tooltip, fontSizeBig, item.namePrefix..item.baseName:gsub(" %(.+%)","")..item.nameSuffix)
+		end
 	end
 	tooltip.runicItem = item.runicItem
 	tooltip:AddSeparator(10)

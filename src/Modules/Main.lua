@@ -108,6 +108,7 @@ function main:Init()
 	self.showTitlebarName = true
 	self.dpiScaleOverridePercent = GetDPIScaleOverridePercent and GetDPIScaleOverridePercent() or 0
 	self.showWarnings = true
+	self.showEnglishHotkey = "CTRL+ALT"
 	self.slotOnlyTooltips = true
 	self.migrateAugments = true
 	self.notSupportedModTooltips = true
@@ -669,6 +670,9 @@ function main:LoadSettings(ignoreBuild)
 				if node.attrib.showWarnings then
 					self.showWarnings = node.attrib.showWarnings == "true"
 				end
+				if node.attrib.showEnglishHotkey then
+					self.showEnglishHotkey = node.attrib.showEnglishHotkey
+				end
 				if node.attrib.slotOnlyTooltips then
 					self.slotOnlyTooltips = node.attrib.slotOnlyTooltips == "true"
 				end
@@ -825,6 +829,7 @@ function main:SaveSettings()
 		defaultItemAffixQuality = tostring(self.defaultItemAffixQuality or 0.5),
 		lastExportWebsite = self.lastExportWebsite,
 		showWarnings = tostring(self.showWarnings),
+		showEnglishHotkey = self.showEnglishHotkey or "CTRL+ALT",
 		slotOnlyTooltips = tostring(self.slotOnlyTooltips),
 		migrateAugments = tostring(self.migrateAugments),
 		notSupportedModTooltips = tostring(self.notSupportedModTooltips),
@@ -911,6 +916,7 @@ function main:OpenOptionsPopup(savedState)
 		defaultCharLevel = self.defaultCharLevel or 1,
 		defaultItemAffixQuality = self.defaultItemAffixQuality or 0.5,
 		showWarnings = self.showWarnings,
+		showEnglishHotkey = self.showEnglishHotkey or "CTRL+ALT",
 		slotOnlyTooltips = self.slotOnlyTooltips,
 		migrateAugments = self.migrateAugments,
 		notSupportedModTooltips = self.notSupportedModTooltips,
@@ -1192,6 +1198,14 @@ function main:OpenOptionsPopup(savedState)
 	controls.notSupportedModTooltips.state = self.notSupportedModTooltips
 
 	nextRow()
+	controls.showEnglishHotkey = new("DropDownControl"):DropDownControl({ "TOPLEFT", controls.sectionAnchor, "TOPLEFT" }, { currentX + defaultLabelPlacementX, currentY, 140, 20 }, { "CTRL+ALT", "CTRL+SHIFT", "ALT+SHIFT" }, function(_, value)
+		self.showEnglishHotkey = value
+	end)
+	controls.showEnglishHotkey:SelByValue(self.showEnglishHotkey or "CTRL+ALT", "CTRL+ALT")
+	controls.showEnglishHotkeyLabel = new("LabelControl"):LabelControl({ "LEFT", controls.showEnglishHotkey, "RIGHT" }, { 8, 0, 0, 16 }, "^7Show English original:")
+	controls.showEnglishHotkey.tooltipText = "Hold this combination while hovering an item, gem or passive to show the English name.\nCtrl+Alt is unused in tooltips and the passive tree."
+
+	nextRow()
 	controls.invertSliderScrollDirection = new("CheckBoxControl"):CheckBoxControl({ "TOPLEFT", controls.sectionAnchor, "TOPLEFT" }, { currentX + defaultLabelPlacementX, currentY, 20 }, "^7Invert slider scroll direction:", function(state)
 		self.invertSliderScrollDirection = state
 	end)
@@ -1267,6 +1281,7 @@ function main:OpenOptionsPopup(savedState)
 		self.defaultCharLevel = savedState.defaultCharLevel
 		self.defaultItemAffixQuality = savedState.defaultItemAffixQuality
 		self.showWarnings = savedState.showWarnings
+		self.showEnglishHotkey = savedState.showEnglishHotkey or "CTRL+ALT"
 		self.slotOnlyTooltips = savedState.slotOnlyTooltips
 		self.migrateAugments = savedState.migrateAugments
 		self.notSupportedModTooltips = savedState.notSupportedModTooltips

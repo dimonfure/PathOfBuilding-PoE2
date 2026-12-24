@@ -1,0 +1,364 @@
+-- Path of Building
+--
+-- Module: GuideSync
+-- Local guide catalogue, translator config and background CLI runner for tools/guide_sync.
+--
+local dkjson = require "dkjson"
+
+local GuideSync = { }
+
+local SITES = {
+	{ id = "maxroll", label = "Maxroll" },
+	{ id = "mobalytics", label = "Mobalytics" },
+	{ id = "icy-veins", label = "Icy Veins" },
+	{ id = "poe-vault", label = "PoE Vault" },
+	{ id = "poe-forum", label = "PoE Forum" },
+	{ id = "other", label = "Другой" },
+}
+
+GuideSync.sites = SITES
+
+local function slash(path)
+	return (path or ""):gsub("\\", "/")
+end
+
+local function fileExists(path)
+	local f = io.open(path, "rb")
+	if f then
+		f:close()
+		return true
+	end
+	return false
+end
+
+function GuideSync.ReadFile(path)
+	local f = io.open(path, "rb")
+	if not f then
+		return nil
+	end
+	local data = f:read("*a")
+	f:close()
+	return data
+end
+
+function GuideSync.WriteFile(path, data)
+	local f = io.open(path, "wb")
+	if not f then
+		return false
+	end
+	f:write(data)
+	f:close()
+	return true
+end
+
+function GuideSync.RepoRoot()
+	local script = slash(GetScriptPath and GetScriptPath() or ".")
+	local candidates = {
+		script,
+		script .. "/..",
+		slash(GetWorkDir and GetWorkDir() or "."),
+		slash(GetRuntimePath and GetRuntimePath() or "."),
+	}
+	for _, root in ipairs(candidates) do
+		if fileExists(root .. "/src/L10n/ru_exact.tsv") or fileExists(root .. "/L10n/ru_exact.tsv") then
+			if fileExists(root .. "/src/L10n/ru_exact.tsv") then
+				return root
+			end
+			return slash(root .. "/..")
+		end
+	end
+	return script:match("^(.*)/[^/]+$") or script
+end
+
+function GuideSync.GuidesJsonPath()
+	return GuideSync.RepoRoot() .. "/tools/guide_sync/guides.json"
+end
+
+function GuideSync.ConfigPath()
+	return GuideSync.RepoRoot() .. "/tools/guide_sync/config.json"
+end
+
+function GuideSync.GuideDir(guideId)
+	return GuideSync.RepoRoot() .. "/src/Data/Guides/" .. guideId
+end
+
+function GuideSync.ProgressPath()
+	return GuideSync.RepoRoot() .. "/tools/guide_sync/.progress.txt"
+end
+
+function GuideSync.LoadJson(path, default)
+	local text = GuideSync.ReadFile(path)
+	if not text or text == "" then
+		return default
+	end
+	local data = dkjson.decode(text)
+	if data == nil then
+		return default
+	end
+	return data
+end
+
+function GuideSync.SaveJson(path, data)
+	local text = dkjson.encode(data, { indent = true })
+	if not text then
+		return false
+	end
+	return GuideSync.WriteFile(path, text .. "\n")
+end
+
+function GuideSync.LoadGuides()
+	local data = GuideSync.LoadJson(GuideSync.GuidesJsonPath(), { guides = { } })
+	if data.guides then
+		return data.guides
+	end
+	if type(data) == "table" and data[1] then
+		return data
+	end
+	return { }
+end
+
+function GuideSync.LoadMeta(guideId)
+	return GuideSync.LoadJson(GuideSync.GuideDir(guideId) .. "/meta.json", { })
+end
+
+function GuideSync.LoadConfig()
+	local cfg = GuideSync.LoadJson(GuideSync.ConfigPath(), { })
+	cfg.base_url = cfg.base_url or "http://localhost:11434/v1"
+	cfg.model = cfg.model or "qwen2.5:14b"
+	cfg.api_key = cfg.api_key or ""
+	return cfg
+end
+
+function GuideSync.SaveConfig(cfg)
+	local current = GuideSync.LoadConfig()
+	current.base_url = cfg.base_url or current.base_url
+	current.model = cfg.model or current.model
+	current.api_key = cfg.api_key or ""
+	return GuideSync.SaveJson(GuideSync.ConfigPath(), current)
+end
+
+function GuideSync.DetectSite(source)
+	local lower = (source or ""):lower()
+	if lower:find("maxroll.gg", 1, true) then
+		return "maxroll"
+	elseif lower:find("mobalytics.gg", 1, true) then
+		return "mobalytics"
+	elseif lower:find("icy-veins.com", 1, true) then
+		return "icy-veins"
+	elseif lower:find("poe-vault.com", 1, true) or lower:find("poevault", 1, true) then
+		return "poe-vault"
+	elseif lower:find("pathofexile.com/forum", 1, true) or lower:find("poe-forum", 1, true) then
+		return "poe-forum"
+	end
+	return "other"
+end
+
+function GuideSync.MakeId(source)
+	local slug = (source or "guide"):lower()
+	slug = slug:gsub("^https?://", ""):gsub("[^%w]+", "-"):gsub("^%-", ""):gsub("%-$", "")
+	if #slug > 60 then
+		slug = slug:sub(-60):gsub("^%-", "")
+	end
+	if slug == "" then
+		slug = "guide"
+	end
+	local existing = { }
+	for _, item in ipairs(GuideSync.LoadGuides()) do
+		existing[item.id] = true
+	end
+	if not existing[slug] then
+		return slug
+	end
+	local n = 2
+	while existing[slug .. "-" .. n] do
+		n = n + 1
+	end
+	return slug .. "-" .. n
+end
+
+local function quote(arg)
+	arg = tostring(arg or "")
+	if arg:find('[ \t"]') then
+		return '"' .. arg:gsub('"', '\\"') .. '"'
+	end
+	return arg
+end
+
+function GuideSync.FindCli()
+	local root = GuideSync.RepoRoot()
+	local exeNames = {
+		root .. "/guide_sync.exe",
+		root .. "/tools/guide_sync/guide_sync.exe",
+		root .. "/guide_sync",
+		root .. "/tools/guide_sync/guide_sync",
+	}
+	for _, path in ipairs(exeNames) do
+		if fileExists(path) then
+			return quote(path), true
+		end
+	end
+	local pyMain = root .. "/tools/guide_sync/__main__.py"
+	if fileExists(pyMain) then
+		local python = "python"
+		if package.config:sub(1, 1) ~= "\\" then
+			python = "python3"
+		end
+		return python .. " " .. quote(pyMain), false
+	end
+	return nil
+end
+
+function GuideSync.BuildCommand(args)
+	local cli = GuideSync.FindCli()
+	if not cli then
+		return nil, "Не найден tools/guide_sync или guide_sync.exe"
+	end
+	local root = GuideSync.RepoRoot()
+	local parts = { cli, "--root", quote(root) }
+	for _, arg in ipairs(args) do
+		parts[#parts + 1] = quote(arg)
+	end
+	return table.concat(parts, " ")
+end
+
+local RUNNER = [[
+	local cmd, progressFile = ...
+	local function writeProgress(text)
+		local f = io.open(progressFile, "w")
+		if f then
+			f:write(text or "")
+			f:close()
+		end
+	end
+	writeProgress("Запуск...")
+	local pipe = io.popen(cmd .. " 2>&1", "r")
+	if not pipe then
+		writeProgress("Не удалось запустить guide_sync")
+		return false, "Не удалось запустить guide_sync"
+	end
+	local lines = { }
+	for line in pipe:lines() do
+		lines[#lines + 1] = line
+		writeProgress(line)
+	end
+	pipe:close()
+	local log = table.concat(lines, "\n")
+	writeProgress(lines[#lines] or "Готово")
+	local failed = log:find("%[err%]") or log:find('"ok": false') or log:find("Unknown guide") or log:find("already exists") or log:find("not found") or log:find("No such file")
+	return not failed, log
+]]
+
+function GuideSync.RunBackground(args, callback)
+	local cmd, err = GuideSync.BuildCommand(args)
+	if not cmd then
+		if callback then
+			callback(false, err)
+		end
+		return nil, err
+	end
+	local progressFile = GuideSync.ProgressPath()
+	GuideSync.WriteFile(progressFile, "Запуск...\n")
+	local id = LaunchSubScript(RUNNER, "", "", cmd, progressFile)
+	if not id then
+		if callback then
+			callback(false, "Не удалось запустить фоновый поток")
+		end
+		return nil, "Не удалось запустить фоновый поток"
+	end
+	launch:RegisterSubScript(id, function(ok, log)
+		if callback then
+			callback(ok, log)
+		end
+	end)
+	return id
+end
+
+function GuideSync.ReadProgress()
+	return GuideSync.ReadFile(GuideSync.ProgressPath()) or ""
+end
+
+function GuideSync.OpenGuideHtml(htmlPath)
+	if not fileExists(htmlPath) then
+		return false, "Файл гайда не найден"
+	end
+	local urlPath = slash(htmlPath)
+	if urlPath:match("^%a:/") then
+		urlPath = "/" .. urlPath
+	elseif urlPath:sub(1, 1) ~= "/" then
+		urlPath = "/" .. urlPath
+	end
+	local fileUrl = "file://" .. urlPath
+	local candidates = { }
+	if package.config:sub(1, 1) == "\\" then
+		local pf = os.getenv("ProgramFiles") or "C:/Program Files"
+		local pf86 = os.getenv("ProgramFiles(x86)") or "C:/Program Files (x86)"
+		local localApp = os.getenv("LOCALAPPDATA") or ""
+		candidates = {
+			pf86 .. "/Microsoft/Edge/Application/msedge.exe",
+			pf .. "/Microsoft/Edge/Application/msedge.exe",
+			pf .. "/Google/Chrome/Application/chrome.exe",
+			pf86 .. "/Google/Chrome/Application/chrome.exe",
+			localApp .. "/Google/Chrome/Application/chrome.exe",
+		}
+	else
+		candidates = {
+			"/usr/bin/microsoft-edge",
+			"/usr/bin/google-chrome",
+			"/usr/bin/chromium",
+			"/usr/bin/chromium-browser",
+		}
+	end
+	for _, exe in ipairs(candidates) do
+		if fileExists(exe) then
+			SpawnProcess(exe, '--app="' .. fileUrl .. '"')
+			return true
+		end
+	end
+	local err = OpenURL(fileUrl)
+	if err then
+		return false, err
+	end
+	return true
+end
+
+function GuideSync.CheckOllama(callback)
+	local script = [[
+		local curl = require("lcurl.safe")
+		local easy = curl.easy()
+		easy:setopt_url("http://127.0.0.1:11434/api/tags")
+		easy:setopt_timeout(3)
+		local body = { }
+		easy:setopt_writefunction(function(data)
+			body[#body + 1] = data
+			return true
+		end)
+		local _, err = easy:perform()
+		local code = easy:getinfo(curl.INFO_RESPONSE_CODE)
+		easy:close()
+		if err then
+			return false, err:msg()
+		end
+		if code ~= 200 then
+			return false, "HTTP " .. tostring(code)
+		end
+		return true, table.concat(body)
+	]]
+	local id = LaunchSubScript(script, "", "", "")
+	if not id then
+		if callback then
+			callback(false, "Не удалось проверить Ollama")
+		end
+		return
+	end
+	launch:RegisterSubScript(id, function(ok, detail)
+		if callback then
+			callback(ok, detail)
+		end
+	end)
+end
+
+function GuideSync.OpenOllamaInstall()
+	OpenURL("https://ollama.com/download")
+end
+
+return GuideSync

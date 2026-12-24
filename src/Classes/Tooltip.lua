@@ -159,9 +159,11 @@ function TooltipClass:CheckForUpdate(...)
 		end
 	end
 	local curLang = L10n and L10n.lang or "en"
-	if doUpdate or self.updateParams.notSupportedModTooltips ~= main.notSupportedModTooltips or self.updateParams.lang ~= curLang then
+	local showEnglish = L10n and L10n.ShouldShowEnglish and L10n.ShouldShowEnglish() or false
+	if doUpdate or self.updateParams.notSupportedModTooltips ~= main.notSupportedModTooltips or self.updateParams.lang ~= curLang or self.updateParams.showEnglish ~= showEnglish then
 		self.updateParams.notSupportedModTooltips = main.notSupportedModTooltips
 		self.updateParams.lang = curLang
+		self.updateParams.showEnglish = showEnglish
 		self:Clear()
 		return true
 	end

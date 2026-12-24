@@ -363,6 +363,11 @@ function buildMode:Init(dbFileName, buildName, buildXML, convertBuild, importLin
 		self.viewMode = "COMPARE"
 	end)
 	self.controls.modeCompare.locked = function() return self.viewMode == "COMPARE" end
+	self.controls.modeGuides = new("ButtonControl"):ButtonControl({ "LEFT", self.controls.modeCompare, "RIGHT" }, { 4, 0, 72, 20 }, "Guides", function()
+		self.viewMode = "GUIDES"
+		self.guidesTab:RefreshList()
+	end)
+	self.controls.modeGuides.locked = function() return self.viewMode == "GUIDES" end
 	-- Skills
 	self.controls.mainSkillLabel = new("LabelControl"):LabelControl({ "TOPLEFT", self.anchorSideBar, "TOPLEFT" }, { 0, 80, 300, 16 }, "^7Main Skill:")
 	self.controls.mainSocketGroup = new("DropDownControl"):DropDownControl({ "TOPLEFT", self.controls.mainSkillLabel, "BOTTOMLEFT" }, { 0, 2, 300, 18 }, nil, function(index, value)
@@ -526,6 +531,7 @@ function buildMode:Init(dbFileName, buildName, buildXML, convertBuild, importLin
 	self.data = data
 	self.importTab = new("ImportTab"):ImportTab(self)
 	self.notesTab = new("NotesTab"):NotesTab(self)
+	self.guidesTab = new("GuidesTab"):GuidesTab(self)
 	self.partyTab = new("PartyTab"):PartyTab(self)
 	self.configTab = new("ConfigTab"):ConfigTab(self)
 	self.itemsTab = new("ItemsTab"):ItemsTab(self)
@@ -1460,6 +1466,8 @@ function buildMode:OnFrame(inputEvents)
 		self.calcsTab:Draw(tabViewPort, inputEvents)
 	elseif self.viewMode == "COMPARE" then
 		self.compareTab:Draw(tabViewPort, inputEvents)
+	elseif self.viewMode == "GUIDES" then
+		self.guidesTab:Draw(tabViewPort, inputEvents)
 	end
 
 	-- Draw overlay panes on top of all tab content (last = topmost)
