@@ -7,6 +7,7 @@ import json
 import sys
 from pathlib import Path
 
+from browse import browse_file
 from detect import detect_site
 from pack import export_guide, import_guide
 from paths import guides_config, repo_root
@@ -140,6 +141,12 @@ def cmd_export(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_browse(_args: argparse.Namespace) -> int:
+    chosen = browse_file()
+    print(chosen, flush=True)
+    return 0
+
+
 def cmd_import(args: argparse.Namespace) -> int:
     root = repo_root(args.root)
     import_guide(root, args.id, Path(args.src))
@@ -195,6 +202,9 @@ def build_parser() -> argparse.ArgumentParser:
     imp.add_argument("--id", required=True)
     imp.add_argument("--src", required=True)
     imp.set_defaults(func=cmd_import)
+
+    browse = sub.add_parser("browse")
+    browse.set_defaults(func=cmd_browse)
     return parser
 
 

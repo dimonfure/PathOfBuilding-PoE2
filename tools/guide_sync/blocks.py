@@ -9,6 +9,7 @@ from html import escape, unescape
 from htmltree import BLOCK, VOID, Node, parse_html, serialize, text_content
 
 PLACEHOLDER_RE = re.compile(r"⟦/?[A-Z]+?\d+⟧")
+TERM_MARK_RE = re.compile(r"@@TERM\d+@@")
 
 
 def block_hash(text: str, model: str = "") -> str:
@@ -56,6 +57,14 @@ def extract_blocks(html: str) -> tuple[Node, list[dict]]:
     return tree, blocks
 
 
+def llm_text(block: dict) -> str:
+    """Clean English for the translator: no image/link placeholders."""
+    source = block.get("source") or ""
+    text = PLACEHOLDER_RE.sub(" ", source)
+    text = TERM_MARK_RE.sub(" ", text)
+    return re.sub(r"\s+", " ", unescape(text)).strip()
+
+
 def apply_translation(block: dict, translated: str, terms: list[tuple[str, str]]) -> None:
     restored = restore_block_html(block, translated)
     annotated = annotate_terms(restored, terms)
@@ -71,9 +80,9 @@ def apply_translation(block: dict, translated: str, terms: list[tuple[str, str]]
 def restore_block_html(block: dict, translated: str) -> str:
     maps: dict[str, str] = block.get("maps") or {}
     originals = PLACEHOLDER_RE.findall(block["source"])
-    present = set(PLACEHOLDER_RE.findall(translated))
+    present = set(PLACEHOLDER_RE.findall(translated or ""))
     if originals and any(token not in present for token in originals):
-        translated = block["source"]
+        translated = _rebuild_with_placeholders(block, translated or "")
 
     def repl(match: re.Match[str]) -> str:
         token = match.group(0)
@@ -88,11 +97,31 @@ def restore_block_html(block: dict, translated: str) -> str:
     return PLACEHOLDER_RE.sub(repl, translated)
 
 
+def _rebuild_with_placeholders(block: dict, translated: str) -> str:
+    """Keep the translation and put original images/links back in source order."""
+    source = block.get("source") or ""
+    pieces: list[str] = []
+    last = 0
+    tokens = list(PLACEHOLDER_RE.finditer(source))
+    clean = PLACEHOLDER_RE.sub("", translated).strip() or translated.strip()
+    if not tokens:
+        return clean
+    # Keep translated prose, then original media/link markers so images survive.
+    pieces.append(clean)
+    for match in tokens:
+        pieces.append(match.group(0))
+    return "".join(pieces)
+
+
 def annotate_terms(html_text: str, terms: list[tuple[str, str]]) -> str:
     if not terms:
         return html_text
     parts = re.split(r"(<[^>]+>)", html_text)
-    ordered = sorted(terms, key=lambda item: max(len(item[0]), len(item[1])), reverse=True)
+    ordered = sorted(
+        ((en, ru) for en, ru in terms if en and ru and len(en) >= 4),
+        key=lambda item: max(len(item[0]), len(item[1])),
+        reverse=True,
+    )
     for i, part in enumerate(parts):
         if part.startswith("<"):
             continue
@@ -100,10 +129,9 @@ def annotate_terms(html_text: str, terms: list[tuple[str, str]]) -> str:
         holders: list[str] = []
         for en, ru in ordered:
             for needle in (ru, en):
-                if not needle:
+                if not needle or len(needle) < 2:
                     continue
-                flags = re.IGNORECASE if needle.isascii() else 0
-                pattern = re.compile(re.escape(needle), flags)
+                pattern = _term_pattern(needle)
                 if not pattern.search(text):
                     continue
                 token = f"@@TERM{len(holders)}@@"
@@ -117,6 +145,12 @@ def annotate_terms(html_text: str, terms: list[tuple[str, str]]) -> str:
             text = text.replace(f"@@TERM{idx}@@", span)
         parts[i] = text
     return "".join(parts)
+
+
+def _term_pattern(needle: str) -> re.Pattern[str]:
+    flags = re.IGNORECASE if needle.isascii() else 0
+    escaped = re.escape(needle)
+    return re.compile(r"(?<!\w)" + escaped + r"(?!\w)", flags)
 
 
 def render_tree(tree: Node) -> str:

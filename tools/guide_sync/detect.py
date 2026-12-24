@@ -129,7 +129,9 @@ def extract_pob(html: str) -> dict[str, str | None]:
     for match in POB_URL_RE.finditer(html):
         candidate = match.group(0).rstrip(").,;]")
         lower = candidate.lower()
-        if any(token in lower for token in ("pobb.in", "pastebin.com", "/pob", "planner", "path-of-building")):
+        if "maxroll.gg/poe2/planner/" in lower:
+            continue
+        if any(token in lower for token in ("pobb.in", "pastebin.com", "/pob", "path-of-building")):
             url = candidate
             break
     code = None

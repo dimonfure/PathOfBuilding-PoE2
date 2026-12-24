@@ -1,13 +1,73 @@
-"""OpenAI-compatible translator with glossary injection."""
+"""OpenAI-compatible translator with glossary injection and batching."""
 
 from __future__ import annotations
 
 import json
+import re
 import urllib.error
 import urllib.request
 from typing import Any, Callable
 
 Progress = Callable[[str], None]
+
+BATCH_CHAR_LIMIT = 1800
+LATIN_RE = re.compile(r"[A-Za-z]")
+CYRILLIC_RE = re.compile(r"[А-Яа-яЁё]")
+NUMBERED_RE = re.compile(r"^\s*\[(\d+)\]\s*(.*)$")
+
+
+def latin_ratio(text: str) -> float:
+    latin = len(LATIN_RE.findall(text or ""))
+    cyr = len(CYRILLIC_RE.findall(text or ""))
+    total = latin + cyr
+    if total == 0:
+        return 0.0
+    return latin / total
+
+
+def looks_untranslated(text: str) -> bool:
+    sample = (text or "").strip()
+    return len(sample) > 30 and latin_ratio(sample) > 0.60
+
+
+def group_batches(items: list[dict[str, Any]], limit: int = BATCH_CHAR_LIMIT) -> list[list[int]]:
+    """Group consecutive short blocks into batches of about 1600-2000 chars."""
+    batches: list[list[int]] = []
+    current: list[int] = []
+    size = 0
+    for idx, item in enumerate(items):
+        text = str(item.get("text") or "")
+        extra = len(text) + 8
+        if current and size + extra > limit:
+            batches.append(current)
+            current = []
+            size = 0
+        current.append(idx)
+        size += extra
+        if size >= limit:
+            batches.append(current)
+            current = []
+            size = 0
+    if current:
+        batches.append(current)
+    return batches
+
+
+def parse_numbered_batch(raw: str, expected: int) -> list[str] | None:
+    lines = (raw or "").replace("\r\n", "\n").split("\n")
+    found: dict[int, list[str]] = {}
+    current: int | None = None
+    for line in lines:
+        match = NUMBERED_RE.match(line)
+        if match:
+            current = int(match.group(1))
+            found[current] = [match.group(2)]
+            continue
+        if current is not None:
+            found[current].append(line)
+    if len(found) != expected or any(i not in found for i in range(1, expected + 1)):
+        return None
+    return ["\n".join(found[i]).strip() for i in range(1, expected + 1)]
 
 
 class Translator:
@@ -22,18 +82,59 @@ class Translator:
     def translate_block(self, text: str, terms: list[tuple[str, str]]) -> str:
         if self.identity or not text.strip():
             return text
-        glossary = "\n".join(f"- {en} = {ru}" for en, ru in terms)
+        translated = self._complete(self._prompt(text, terms, glossary=True))
+        if looks_untranslated(translated):
+            translated = self._complete(self._prompt(text, [], glossary=False))
+        return translated
+
+    def translate_batch(self, items: list[tuple[str, list[tuple[str, str]]]]) -> list[str]:
+        if self.identity:
+            return [text for text, _terms in items]
+        if len(items) == 1:
+            return [self.translate_block(items[0][0], items[0][1])]
+        numbered = []
+        glossary_terms: list[tuple[str, str]] = []
+        seen: set[str] = set()
+        for i, (text, terms) in enumerate(items, start=1):
+            numbered.append(f"[{i}] {text}")
+            for en, ru in terms:
+                key = en.lower()
+                if key not in seen:
+                    seen.add(key)
+                    glossary_terms.append((en, ru))
+        prompt = self._prompt("\n".join(numbered), glossary_terms[:25], glossary=True, batch=True)
+        raw = self._complete(prompt)
+        parsed = parse_numbered_batch(raw, len(items))
+        if parsed is None:
+            return [self.translate_block(text, terms) for text, terms in items]
+        out: list[str] = []
+        for (source, terms), translated in zip(items, parsed):
+            if looks_untranslated(translated):
+                translated = self.translate_block(source, [])
+            out.append(translated)
+        return out
+
+    def _prompt(
+        self,
+        text: str,
+        terms: list[tuple[str, str]],
+        *,
+        glossary: bool,
+        batch: bool = False,
+    ) -> str:
         prompt = (
             "Translate this Path of Exile 2 guide fragment into Russian.\n"
-            "Keep placeholders such as ⟦IMG1⟧, ⟦A1⟧, ⟦/A1⟧, ⟦T1⟧ unchanged.\n"
-            "Use the exact official Russian names from the glossary.\n"
             "Rules: increased = увеличение; more = больше.\n"
             "Do not add comments. Return only the translation.\n"
         )
-        if glossary:
-            prompt += "Glossary:\n" + glossary + "\n"
+        if batch:
+            prompt += "Keep the [1], [2], ... numbering. Translate each item separately.\n"
+        if glossary and terms:
+            prompt += "Glossary:\n"
+            prompt += "\n".join(f"{en} = {ru}" for en, ru in terms[:25])
+            prompt += "\n"
         prompt += "\nText:\n" + text
-        return self._complete(prompt)
+        return prompt
 
     def _complete(self, prompt: str) -> str:
         url = self.base_url + "/chat/completions"

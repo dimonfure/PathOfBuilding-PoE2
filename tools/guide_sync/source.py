@@ -22,21 +22,52 @@ class SourceError(RuntimeError):
 
 
 def fetch_url(url: str, timeout: int = 30) -> str:
-    req = Request(
-        url,
-        headers={
-            "User-Agent": USER_AGENT,
-            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-            "Accept-Language": "en-US,en;q=0.9",
-        },
-    )
+    html, _meta = fetch_url_meta(url, timeout=timeout)
+    if html is None:
+        raise SourceError(f"Failed to download {url}: empty response")
+    return html
+
+
+def fetch_url_meta(
+    url: str,
+    timeout: int = 30,
+    *,
+    etag: str | None = None,
+    last_modified: str | None = None,
+) -> tuple[str | None, dict[str, str | int | None]]:
+    headers = {
+        "User-Agent": USER_AGENT,
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "en-US,en;q=0.9",
+    }
+    if etag:
+        headers["If-None-Match"] = etag
+    if last_modified:
+        headers["If-Modified-Since"] = last_modified
+    req = Request(url, headers=headers)
     try:
         with urlopen(req, timeout=timeout) as resp:
+            status = getattr(resp, "status", 200) or 200
+            meta = {
+                "status": status,
+                "etag": resp.headers.get("ETag"),
+                "last_modified": resp.headers.get("Last-Modified"),
+            }
+            if status == 304:
+                return None, meta
             raw = resp.read()
             charset = resp.headers.get_content_charset() or "utf-8"
     except Exception as exc:  # noqa: BLE001 - surface fetch errors to CLI
+        code = getattr(exc, "code", None)
+        if code == 304:
+            hdrs = getattr(exc, "headers", {}) or {}
+            return None, {
+                "status": 304,
+                "etag": hdrs.get("ETag") if hasattr(hdrs, "get") else etag,
+                "last_modified": hdrs.get("Last-Modified") if hasattr(hdrs, "get") else last_modified,
+            }
         raise SourceError(f"Failed to download {url}: {exc}") from exc
-    return raw.decode(charset, errors="replace")
+    return raw.decode(charset, errors="replace"), meta
 
 
 def read_html_file(path: Path) -> str:

@@ -14,7 +14,9 @@ from detect import (
     next_data,
     remix_context,
 )
+from htmlguide import maxroll_structured_html, sanitize_html
 from htmltree import Node, parse_html, text_content
+from pobcode import is_planner_url, planner_from_maxroll_post
 
 
 def parse_guide(html: str, site: str, origin: str = "") -> dict[str, Any]:
@@ -26,6 +28,10 @@ def parse_guide(html: str, site: str, origin: str = "") -> dict[str, Any]:
         parsed = parse_generic(html, origin)
     parsed["site"] = site
     parsed["origin"] = origin
+    if is_planner_url(parsed.get("pob_url")):
+        parsed["planner_url"] = parsed.get("planner_url") or parsed.get("pob_url")
+        parsed["pob_url"] = None
+    parsed["content_html"] = sanitize_html(parsed.get("content_html") or "")
     parsed["changelog_hash"] = changelog_hash(parsed.get("changelog") or [])
     parsed["plain"] = _plain_from_html(parsed["content_html"])
     parsed["text_length"] = len(parsed["plain"])
@@ -45,8 +51,18 @@ def parse_maxroll(html: str, origin: str = "") -> dict[str, Any]:
             parsed["what_changed"] = _summarize_changelog(changelog)
         planner = _maxroll_planner(post)
         if planner:
-            parsed["pob_url"] = planner
             parsed["planner_url"] = planner
+            if is_planner_url(parsed.get("pob_url")):
+                parsed["pob_url"] = None
+        article = _extract_tag_html(html, "article") or parsed.get("content_html") or ""
+        structured = maxroll_structured_html(post, article)
+        if structured:
+            parsed["content_html"] = structured
+            parsed["plain"] = _plain_from_html(structured)
+            parsed["text_length"] = len(parsed["plain"])
+            parsed["_planner"] = planner_from_maxroll_post(post)
+            return parsed
+        parsed["_planner"] = planner_from_maxroll_post(post)
     article = _extract_tag_html(html, "article")
     if article:
         parsed["content_html"] = article

@@ -15,12 +15,16 @@ PACKAGE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PACKAGE))
 
 from adapters import parse_guide  # noqa: E402
+from blocks import annotate_terms, llm_text  # noqa: E402
 from cache import TranslationCache  # noqa: E402
 from detect import is_cloudflare_stub  # noqa: E402
 from dictionary import Dictionary  # noqa: E402
+from htmlguide import maxroll_structured_html, sanitize_html  # noqa: E402
 from pipeline import GuardError, check_guide, sync_guide  # noqa: E402
+from pobcode import convert_planner, decode_pob_code, encode_pob_code  # noqa: E402
 from source import load_source, read_mhtml  # noqa: E402
 from store import load_json  # noqa: E402
+from translate import group_batches, looks_untranslated, parse_numbered_batch  # noqa: E402
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 REPO = PACKAGE.parents[1]
@@ -71,7 +75,13 @@ class OfflineGuideSyncTests(unittest.TestCase):
         terms = dict(dictionary.terms_in("Stack Energy Shield. This is increased and more damage."))
         self.assertEqual(terms["Energy Shield"], "Энергетический щит")
         self.assertEqual(terms["increased"], "увеличение")
-        self.assertEqual(terms["more"], "больше")
+        self.assertNotIn("more", terms)
+        self.assertNotIn("M", terms)
+        self.assertNotIn("s", terms)
+        short = dict(dictionary.terms_in("Helm Ascendancy IMG TERM more with from that this have your"))
+        self.assertNotIn("M", short)
+        self.assertNotIn("S", short)
+        self.assertFalse(any(len(key) < 4 for key in short))
 
     def test_cloudflare_stub(self) -> None:
         html = (FIXTURES / "cloudflare.html").read_text(encoding="utf-8")
@@ -187,6 +197,117 @@ class OfflineGuideSyncTests(unittest.TestCase):
             self.assertNotIn("Энергетический щит", english)
             cache = TranslationCache(root / "tools" / "guide_sync" / "translation_cache.json")
             self.assertEqual(len(cache.entries), 0)
+
+    def test_glossary_does_not_rewrite_inside_words(self) -> None:
+        html = annotate_terms("Helm Ascendancy ⟦IMG1⟧ @@TERM0@@ more damage", [("M", "М"), ("S", "Ч"), ("more", "больше"), ("Energy Shield", "Энергетический щит")])
+        self.assertIn("Helm", html)
+        self.assertIn("Ascendancy", html)
+        self.assertNotIn("HelМ", html)
+        self.assertNotIn("AЧcendancy", html)
+        self.assertNotIn("IМG", html)
+        self.assertNotIn("TERМ", html)
+        clean = llm_text({"source": "Use ⟦IMG1⟧ Energy Shield with the skill."})
+        self.assertNotIn("⟦", clean)
+        self.assertNotIn("@@TERM", clean)
+        self.assertIn("Energy Shield", clean)
+
+    def test_batching_and_untranslated_guard(self) -> None:
+        items = [{"text": "a" * 400}, {"text": "b" * 400}, {"text": "c" * 400}, {"text": "d" * 900}]
+        groups = group_batches(items, limit=1800)
+        self.assertGreaterEqual(len(groups), 2)
+        parsed = parse_numbered_batch("[1] Один\n[2] Два", 2)
+        self.assertEqual(parsed, ["Один", "Два"])
+        self.assertIsNone(parse_numbered_batch("[1] only one", 2))
+        self.assertTrue(looks_untranslated("This English paragraph is still completely untranslated latin text."))
+        self.assertFalse(looks_untranslated("Этот абзац уже переведён на русский язык полностью."))
+
+    def test_html_sanitize_and_maxroll_tabs(self) -> None:
+        dirty = (
+            '<article><button>Get Link</button><button>Follow</button>'
+            '<button aria-label="collapse">x</button>'
+            '<a href="https://twitter.com/maxroll"> </a>'
+            '<p style="position:absolute; transform: rotate(12deg)">Skill rotation</p>'
+            '<img src="https://example.test/icon.webp" data-src="https://example.test/icon.webp">'
+            "</article>"
+        )
+        clean = sanitize_html(dirty)
+        self.assertNotIn("Get Link", clean)
+        self.assertNotIn("Follow", clean)
+        self.assertNotIn("position:absolute", clean)
+        self.assertIn("Skill rotation", clean)
+        post = {
+            "title": "Sample Planner Guide Title Long Enough",
+            "gutenbergBlock": [
+                {
+                    "plannerProfile": {
+                        "id": "abc123",
+                        "data": {
+                            "globalNotes": {
+                                "intro": {"root": {"type": "root", "children": [{"type": "paragraph", "children": [{"type": "text", "text": "Intro paragraph about Energy Shield stacking for the build."}]}]}},
+                                "summary": {"root": {"type": "root", "children": []}},
+                            },
+                            "profiles": [
+                                {"name": "Campaign Crossbow", "widgetNotes": {}, "skills": {}, "skillRotations": []},
+                                {"name": "Late", "widgetNotes": {}, "skills": {}, "skillRotations": [{"name": "Clear", "groups": [{"gems": [{"id": "Metadata/Items/Gems/SkillGemPainOffering"}], "text": "Buff"}]}]},
+                            ],
+                            "noteLists": {
+                                "faqs": [{"title": "Why CI?", "text": {"root": {"type": "root", "children": [{"type": "paragraph", "children": [{"type": "text", "text": "Chaos Inoculation keeps you alive."}]}]}}}],
+                                "changelog": [{"title": "2026-12-23", "text": {"root": {"type": "root", "children": [{"type": "paragraph", "children": [{"type": "text", "text": "Updated tree."}]}]}}}],
+                            },
+                        },
+                    }
+                }
+            ],
+        }
+        html = maxroll_structured_html(post)
+        self.assertIsNotNone(html)
+        self.assertIn("Campaign Crossbow", html)
+        self.assertIn("Late", html)
+        self.assertIn('class="tab-btn', html)
+        self.assertIn("<details>", html)
+        self.assertIn("Why CI?", html)
+        self.assertIn("skill-row", html)
+
+    def test_pob_code_encoder(self) -> None:
+        xml = (
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            "<PathOfBuilding2>"
+            '<Build level="90" className="Huntress" ascendClassName="Spirit Walker"/>'
+            '<Tree activeSpec="1"><Spec title="Late" treeVersion="1_0" classId="8" '
+            'ascendClassId="2" classInternalId="8" ascendancyInternalId="Huntress2" '
+            'nodes="56651,35234"/></Tree></PathOfBuilding2>'
+        )
+        code = encode_pob_code(xml)
+        self.assertEqual(decode_pob_code(code), xml)
+        planner = {
+            "class": "Huntress2",
+            "data": {
+                "profiles": [
+                    {
+                        "name": "Late",
+                        "class": "DexFourb",
+                        "ascendancy": "Huntress2",
+                        "level": 100,
+                        "passives": {
+                            "variants": [
+                                {
+                                    "name": "Late",
+                                    "history": [56651, 35234, 6789],
+                                    "attributes": {"722": 1, "1140": 0},
+                                }
+                            ]
+                        },
+                    }
+                ]
+            },
+        }
+        converted = convert_planner(planner, tree_json=REPO / "src" / "TreeData" / "1_0" / "tree.json")
+        self.assertTrue(converted)
+        decoded = decode_pob_code(converted)
+        self.assertIn("<PathOfBuilding2>", decoded)
+        self.assertIn('ascendancyInternalId="Huntress2"', decoded)
+        self.assertIn("56651,35234,6789", decoded)
+        self.assertIn("AttributeOverride", decoded)
 
 
 if __name__ == "__main__":
