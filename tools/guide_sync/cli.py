@@ -126,6 +126,7 @@ def cmd_sync(args: argparse.Namespace) -> int:
             text=ns.text,
             force=ns.force,
             identity=ns.identity,
+            no_translate=bool(getattr(ns, "no_translate", False)),
         )
 
     return _run_each(args, run)
@@ -149,6 +150,7 @@ def cmd_import(args: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="guide_sync", description="Sync and translate PoE 2 guides")
     parser.add_argument("--root", help="Repository root")
+    parser.add_argument("--no-translate", action="store_true", help="Update guide_en.html and meta.json only")
     sub = parser.add_subparsers(dest="command", required=True)
 
     add = sub.add_parser("add")
@@ -176,6 +178,12 @@ def build_parser() -> argparse.ArgumentParser:
         if name == "sync":
             cmd.add_argument("--force", action="store_true")
             cmd.add_argument("--identity", action="store_true", help="Skip the translator (tests/offline)")
+            cmd.add_argument(
+                "--no-translate",
+                action="store_true",
+                default=argparse.SUPPRESS,
+                help="Update guide_en.html and meta.json only",
+            )
         cmd.set_defaults(func=func)
 
     export = sub.add_parser("export")

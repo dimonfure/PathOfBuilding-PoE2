@@ -96,7 +96,44 @@ def _guard_content(previous: dict[str, Any], parsed: dict[str, Any], html: str) 
 
 def _backup_previous(out_dir: Path) -> None:
     backup_file(out_dir / "guide.html")
+    backup_file(out_dir / "guide_en.html")
     backup_file(out_dir / "meta.json")
+
+
+def _write_english_html(out_dir: Path, guide: dict[str, Any], info: dict[str, Any], meta: dict[str, Any]) -> None:
+    parsed = info["parsed"]
+    write_guide_html(
+        out_dir / "guide_en.html",
+        title=meta.get("title") or parsed.get("title") or guide["id"],
+        site=meta.get("site") or info["site"],
+        updated=meta.get("updated") or parsed.get("updated"),
+        what_changed=parsed.get("what_changed") or "",
+        pob_url=meta.get("pob_url") or parsed.get("pob_url"),
+        pob_code=meta.get("pob_code") or parsed.get("pob_code"),
+        content_html=parsed["content_html"],
+        lang="en",
+    )
+
+
+def _base_meta(guide: dict[str, Any], info: dict[str, Any], *, what_changed: str, block_count: int) -> dict[str, Any]:
+    parsed = info["parsed"]
+    return {
+        "id": guide["id"],
+        "title": parsed.get("title"),
+        "site": info["site"],
+        "source": guide.get("source"),
+        "origin": info["origin"],
+        "updated": parsed.get("updated"),
+        "changelog": parsed.get("changelog") or [],
+        "changelog_hash": parsed.get("changelog_hash"),
+        "what_changed": what_changed,
+        "pob_url": parsed.get("pob_url"),
+        "pob_code": parsed.get("pob_code"),
+        "planner_url": parsed.get("planner_url"),
+        "content_hash": sha256_text(parsed["plain"]),
+        "text_length": parsed.get("text_length"),
+        "block_count": block_count,
+    }
 
 
 def sync_guide(
@@ -107,6 +144,7 @@ def sync_guide(
     text: str | None = None,
     force: bool = False,
     identity: bool = False,
+    no_translate: bool = False,
     progress: Progress | None = None,
 ) -> dict[str, Any]:
     emit_progress(progress, f"sync {guide['id']}: fetch", 5)
@@ -117,7 +155,11 @@ def sync_guide(
         raise
     parsed = info["parsed"]
     previous = info["previous"]
-    if info["unchanged"] and not force and (guide_dir(root, guide["id"]) / "guide.html").is_file():
+    out_dir = guide_dir(root, guide["id"])
+    english_html = out_dir / "guide_en.html"
+    translated_html = out_dir / "guide.html"
+    ready = english_html.is_file() and (no_translate or translated_html.is_file())
+    if info["unchanged"] and not force and ready:
         emit_progress(progress, "unchanged, skip translation", 100)
         return {
             "ok": True,
@@ -128,12 +170,53 @@ def sync_guide(
             "cached_blocks": 0,
         }
 
-    out_dir = guide_dir(root, guide["id"])
     try:
         _guard_content(previous, parsed, info["html"])
     except GuardError:
         _backup_previous(out_dir)
         raise
+
+    if no_translate:
+        emit_progress(progress, "write english original", 90)
+        meta = _base_meta(
+            guide,
+            info,
+            what_changed=parsed.get("what_changed") or previous.get("what_changed") or "",
+            block_count=int(previous.get("block_count") or 0),
+        )
+        if previous and info["unchanged"]:
+            meta = previous
+        out_dir.mkdir(parents=True, exist_ok=True)
+        _write_english_html(out_dir, guide, info, meta)
+        save_json(out_dir / "meta.json", meta)
+        emit_progress(progress, "done", 100)
+        return {
+            "ok": True,
+            "id": guide["id"],
+            "changed": True,
+            "updated": meta.get("updated"),
+            "translated_blocks": 0,
+            "cached_blocks": 0,
+            "what_changed": meta.get("what_changed"),
+            "pob_url": meta.get("pob_url"),
+            "pob_code": meta.get("pob_code"),
+        }
+
+    if info["unchanged"] and not force and translated_html.is_file() and not english_html.is_file():
+        emit_progress(progress, "write english original", 90)
+        meta = previous or _base_meta(guide, info, what_changed=parsed.get("what_changed") or "", block_count=0)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        _write_english_html(out_dir, guide, info, meta)
+        save_json(out_dir / "meta.json", meta)
+        emit_progress(progress, "done", 100)
+        return {
+            "ok": True,
+            "id": guide["id"],
+            "changed": False,
+            "updated": meta.get("updated"),
+            "translated_blocks": 0,
+            "cached_blocks": 0,
+        }
 
     emit_progress(progress, "split blocks", 20)
     tree, blocks = extract_blocks(parsed["content_html"])
@@ -165,24 +248,9 @@ def sync_guide(
     what_changed = parsed.get("what_changed") or ""
     if what_changed_parts and previous:
         what_changed = (what_changed + " | " if what_changed else "") + "Обновлены фрагменты: " + "; ".join(what_changed_parts[:5])
-    meta = {
-        "id": guide["id"],
-        "title": parsed.get("title"),
-        "site": info["site"],
-        "source": guide.get("source"),
-        "origin": info["origin"],
-        "updated": parsed.get("updated"),
-        "changelog": parsed.get("changelog") or [],
-        "changelog_hash": parsed.get("changelog_hash"),
-        "what_changed": what_changed,
-        "pob_url": parsed.get("pob_url"),
-        "pob_code": parsed.get("pob_code"),
-        "planner_url": parsed.get("planner_url"),
-        "content_hash": sha256_text(parsed["plain"]),
-        "text_length": parsed.get("text_length"),
-        "block_count": len(blocks),
-    }
+    meta = _base_meta(guide, info, what_changed=what_changed, block_count=len(blocks))
     out_dir.mkdir(parents=True, exist_ok=True)
+    _write_english_html(out_dir, guide, info, meta)
     write_guide_html(
         out_dir / "guide.html",
         title=meta["title"] or guide["id"],

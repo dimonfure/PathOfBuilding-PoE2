@@ -203,15 +203,24 @@ function GuidesTabClass:RunCli(args, doneText)
 	end)
 end
 
+function GuidesTabClass:EnglishUi()
+	return L10n and L10n.lang == "en"
+end
+
 function GuidesTabClass:RunUpdate()
-	self:RunCli({ "sync" }, "Обновление завершено")
+	if self:EnglishUi() then
+		self:RunCli({ "--no-translate", "sync" }, "Обновление завершено")
+	else
+		self:RunCli({ "sync" }, "Обновление завершено")
+	end
 end
 
 function GuidesTabClass:OpenSelected()
 	if not self.selected then
 		return
 	end
-	local path = GuideSync.GuideDir(self.selected.id) .. "/guide.html"
+	local name = self:EnglishUi() and "/guide_en.html" or "/guide.html"
+	local path = GuideSync.GuideDir(self.selected.id) .. name
 	local ok, err = GuideSync.OpenGuideHtml(path)
 	if not ok then
 		self.progress = err or "Не удалось открыть гайд"
@@ -269,8 +278,10 @@ function GuidesTabClass:DeleteSelected()
 			if ok then
 				local dir = GuideSync.GuideDir(id)
 				os.remove(dir .. "/guide.html")
+				os.remove(dir .. "/guide_en.html")
 				os.remove(dir .. "/meta.json")
 				os.remove(dir .. "/guide.html.bak")
+				os.remove(dir .. "/guide_en.html.bak")
 				os.remove(dir .. "/meta.json.bak")
 			end
 			self:SetBusy(false, ok and "Гайд удалён" or ("Ошибка: " .. tostring(log or "")))
@@ -367,6 +378,9 @@ function GuidesTabClass:SubmitAdd(controls, translateNow)
 			return
 		end
 		local syncArgs = { "sync", "--id", id }
+		if self:EnglishUi() then
+			syncArgs = { "--no-translate", "sync", "--id", id }
+		end
 		if file ~= "" then
 			t_insert(syncArgs, "--file")
 			t_insert(syncArgs, file)

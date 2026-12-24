@@ -103,9 +103,12 @@ class OfflineGuideSyncTests(unittest.TestCase):
             self.assertTrue(first["changed"])
             self.assertGreater(first["translated_blocks"], 0)
             html = (root / "src" / "Data" / "Guides" / "sample" / "guide.html").read_text(encoding="utf-8")
+            english = (root / "src" / "Data" / "Guides" / "sample" / "guide_en.html").read_text(encoding="utf-8")
             self.assertIn("l10n-term", html)
             self.assertIn("https://example.test/icon.webp", html)
             self.assertIn("Энергетический щит", html)
+            self.assertIn("Energy Shield", english)
+            self.assertIn('lang="en"', english)
             meta = load_json(root / "src" / "Data" / "Guides" / "sample" / "meta.json", {})
             self.assertEqual(meta["updated"], "2026-12-20")
             self.assertEqual(meta["pob_url"], "https://pobb.in/demo-build")
@@ -162,6 +165,28 @@ class OfflineGuideSyncTests(unittest.TestCase):
                     progress=lambda *_: None,
                 )
             self.assertTrue((root / "src" / "Data" / "Guides" / "sample" / "guide.html.bak").is_file())
+
+    def test_no_translate_writes_english_only(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            root = _write_root(Path(raw))
+            guide = {
+                "id": "sample",
+                "site": "other",
+                "source": str(FIXTURES / "sample_guide.html"),
+                "status": "active",
+            }
+            result = sync_guide(root, guide, no_translate=True, progress=lambda *_: None)
+            self.assertTrue(result["changed"])
+            self.assertEqual(result["translated_blocks"], 0)
+            out = root / "src" / "Data" / "Guides" / "sample"
+            self.assertTrue((out / "guide_en.html").is_file())
+            self.assertFalse((out / "guide.html").is_file())
+            self.assertTrue((out / "meta.json").is_file())
+            english = (out / "guide_en.html").read_text(encoding="utf-8")
+            self.assertIn("Energy Shield", english)
+            self.assertNotIn("Энергетический щит", english)
+            cache = TranslationCache(root / "tools" / "guide_sync" / "translation_cache.json")
+            self.assertEqual(len(cache.entries), 0)
 
 
 if __name__ == "__main__":

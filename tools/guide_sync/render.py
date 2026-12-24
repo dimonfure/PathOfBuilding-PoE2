@@ -6,7 +6,7 @@ from html import escape
 from pathlib import Path
 
 PAGE = """<!DOCTYPE html>
-<html lang="ru">
+<html lang="{lang}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -32,16 +32,30 @@ img {{ max-width: 100%; height: auto; }}
 """
 
 
-def write_guide_html(path: Path, *, title: str, site: str, updated: str | None, what_changed: str, pob_url: str | None, pob_code: str | None, content_html: str) -> None:
+def write_guide_html(
+    path: Path,
+    *,
+    title: str,
+    site: str,
+    updated: str | None,
+    what_changed: str,
+    pob_url: str | None,
+    pob_code: str | None,
+    content_html: str,
+    lang: str = "ru",
+) -> None:
+    english = lang == "en"
     pob_bits = []
     if pob_url:
-        pob_bits.append(f'<a href="{escape(pob_url, quote=True)}">Импорт билда</a>')
+        label = "Import build" if english else "Импорт билда"
+        pob_bits.append(f'<a href="{escape(pob_url, quote=True)}">{label}</a>')
     if pob_code:
-        pob_bits.append("Код PoB сохранён в meta.json")
+        pob_bits.append("PoB code saved in meta.json" if english else "Код PoB сохранён в meta.json")
     html = PAGE.format(
-        title=escape(title or "Гайд"),
+        lang="en" if english else "ru",
+        title=escape(title or ("Guide" if english else "Гайд")),
         site=escape(site or ""),
-        updated=escape(updated or "дата неизвестна"),
+        updated=escape(updated or ("unknown date" if english else "дата неизвестна")),
         what_changed=escape(what_changed or ""),
         pob=" · ".join(pob_bits),
         content=content_html,

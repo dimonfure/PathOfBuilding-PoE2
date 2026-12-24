@@ -33,6 +33,7 @@ end
 function launch:OnInit()
 	self.devMode = false
 	self.localizedBuild = true
+	self.forkUpdateSource = false
 	self.installedMode = false
 	self.versionNumber = "?"
 	self.versionBranch = "?"
@@ -65,6 +66,11 @@ function launch:OnInit()
 					self.versionNumber = node.attrib.number
 					self.versionBranch = node.attrib.branch
 					self.versionPlatform = node.attrib.platform
+				elseif node.elem == "Source" then
+					local url = node.attrib.url or ""
+					if url:find("dimonfure/PathOfBuilding-PoE2", 1, true) then
+						self.forkUpdateSource = true
+					end
 				end
 			end
 		end
@@ -347,8 +353,8 @@ function launch:ApplyUpdate(mode)
 end
 
 function launch:CheckForUpdate(inBackground)
-	-- The updater would overwrite the localised files with upstream ones
-	if self.updateCheckRunning or self.localizedBuild then
+	-- Keep the Russian fork on dimonfure updates; block upstream overwrite
+	if self.updateCheckRunning or (self.localizedBuild and not self.forkUpdateSource) then
 		return
 	end
 	self.updateCheckBackground = inBackground
