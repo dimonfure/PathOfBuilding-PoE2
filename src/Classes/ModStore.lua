@@ -563,6 +563,9 @@ function ModStoreClass:EvalMod(mod, cfg, globalLimits)
 					end
 				end
 			else
+				if type(value) ~= "number" then
+					return
+				end
 				value = value * mult + (tag.base or 0)
 				if limitTotal then
 					value = m_min(value, limitTotal)

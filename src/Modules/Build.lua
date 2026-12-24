@@ -127,17 +127,23 @@ function buildMode:Init(dbFileName, buildName, buildXML, convertBuild, importLin
 	self.controls.saveAs.enabled = function()
 		return self.dbFileName
 	end
+	self.controls.langToggle = new("ButtonControl"):ButtonControl({ "LEFT", self.controls.saveAs, "RIGHT" }, { 8, 0, 36, 20 }, function()
+		return (L10n and L10n.lang == "en") and "EN" or "RU"
+	end, function()
+		main:ToggleUiLanguage()
+	end)
+	self.controls.langToggle.tooltipText = "Interface language"
 
 	-- conditional for smaller screens to move "Current build" to the side bar
 	local function buildNameConditional()
 		return self.anchorTopBarRight:GetPos() < 900
 	end
-	self.controls.buildName = new("Control"):Control({ "LEFT", self.controls.saveAs, "RIGHT" }, { 4, 36, 0, 20 })
+	self.controls.buildName = new("Control"):Control({ "LEFT", self.controls.langToggle, "RIGHT" }, { 4, 36, 0, 20 })
 	self.controls.buildName.width = function(control)
 		local limit = buildNameConditional() and 203 or
 			(self.anchorTopBarRight:GetPos() - 98 - 58
 			- self.controls.pointDisplay:GetSize() - self.controls.levelScalingButton:GetSize() - self.controls.characterLevel:GetSize()
-			- self.controls.back:GetSize() - self.controls.save:GetSize() - self.controls.saveAs:GetSize())
+			- self.controls.back:GetSize() - self.controls.save:GetSize() - self.controls.saveAs:GetSize() - self.controls.langToggle:GetSize())
 		local bnw = DrawStringWidth(16, "VAR", self.buildName)
 		self.strWidth = m_min(bnw, limit)
 		self.strLimited = bnw > limit

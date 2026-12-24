@@ -811,8 +811,12 @@ function TooltipClass:Draw(x, y, w, h, viewPort)
 				SetDrawColor(prevR, prevG, prevB, prevA)
 			end
 
-			-- Draw text line
-			DrawString(unpack(line))
+			-- Draw text line. "EN: ..." is already the English original and must not be translated again.
+			if L10n and L10n.WithoutTranslation and type(line[6]) == "string" and line[6]:find("EN:", 1, true) then
+				L10n.WithoutTranslation(DrawString, unpack(line))
+			else
+				DrawString(unpack(line))
+			end
 			if line.strikethrough then
 				local prevR, prevG, prevB, prevA = GetDrawColor()
 				local textW = DrawStringWidth(line[4], line[5], line[6])

@@ -109,6 +109,7 @@ function main:Init()
 	self.dpiScaleOverridePercent = GetDPIScaleOverridePercent and GetDPIScaleOverridePercent() or 0
 	self.showWarnings = true
 	self.showEnglishHotkey = "CTRL+ALT"
+	self.uiLanguage = "ru"
 	self.slotOnlyTooltips = true
 	self.migrateAugments = true
 	self.notSupportedModTooltips = true
@@ -339,7 +340,7 @@ function main:SaveModCache()
 				out:write("end)();(function()\n")
 				count = 0
 			else
-				count += 1
+				count = count + 1
 			end
 		end
 	end
@@ -673,6 +674,9 @@ function main:LoadSettings(ignoreBuild)
 				if node.attrib.showEnglishHotkey then
 					self.showEnglishHotkey = node.attrib.showEnglishHotkey
 				end
+				if node.attrib.uiLanguage then
+					self.uiLanguage = node.attrib.uiLanguage
+				end
 				if node.attrib.slotOnlyTooltips then
 					self.slotOnlyTooltips = node.attrib.slotOnlyTooltips == "true"
 				end
@@ -830,6 +834,7 @@ function main:SaveSettings()
 		lastExportWebsite = self.lastExportWebsite,
 		showWarnings = tostring(self.showWarnings),
 		showEnglishHotkey = self.showEnglishHotkey or "CTRL+ALT",
+		uiLanguage = self.uiLanguage or (L10n and L10n.lang) or "ru",
 		slotOnlyTooltips = tostring(self.slotOnlyTooltips),
 		migrateAugments = tostring(self.migrateAugments),
 		notSupportedModTooltips = tostring(self.notSupportedModTooltips),
@@ -891,7 +896,21 @@ function main:ChangeUserPath(newUserPath, ignoreBuild)
 	self.buildPath = self.defaultBuildPath
 	MakeDir(self.buildPath)
 	self:LoadSettings(ignoreBuild)
+	if L10n then
+		L10n:SetLanguage(self.uiLanguage or "ru")
+		self.uiLanguage = L10n.lang
+	end
 	self:LoadSharedItems()
+end
+
+function main:ToggleUiLanguage()
+	if not L10n then
+		return
+	end
+	local nextLang = L10n.lang == "en" and "ru" or "en"
+	L10n:SetLanguage(nextLang)
+	self.uiLanguage = L10n.lang
+	self:SaveSettings()
 end
 --- Opens the popup for the "Options" menu
 --- @param savedState table|nil optional passing of saved values, in case of reopening `{nodePowerTheme, colorPositive, ...}`
@@ -1202,7 +1221,7 @@ function main:OpenOptionsPopup(savedState)
 		self.showEnglishHotkey = value
 	end)
 	controls.showEnglishHotkey:SelByValue(self.showEnglishHotkey or "CTRL+ALT", "CTRL+ALT")
-	controls.showEnglishHotkeyLabel = new("LabelControl"):LabelControl({ "LEFT", controls.showEnglishHotkey, "RIGHT" }, { 8, 0, 0, 16 }, "^7Show English original:")
+	controls.showEnglishHotkeyLabel = new("LabelControl"):LabelControl({ "RIGHT", controls.showEnglishHotkey, "LEFT" }, { -6, 0, 0, 16 }, "^7Show English original:")
 	controls.showEnglishHotkey.tooltipText = "Hold this combination while hovering an item, gem or passive to show the English name.\nCtrl+Alt is unused in tooltips and the passive tree."
 
 	nextRow()

@@ -136,16 +136,32 @@ function L10n.EnglishOriginal(text)
 	return dict.reverse[text] or text
 end
 
+-- Path of Building 2 reports modifiers as CTRL, ALT and SHIFT.
+local hotkeyNames = {
+	CTRL = "CTRL",
+	CONTROL = "CTRL",
+	ALT = "ALT",
+	SHIFT = "SHIFT",
+}
+
 function L10n.HotkeyHeld()
-	local combo = (main and main.showEnglishHotkey) or "CTRL+ALT"
-	local any = false
+	local combo = ((main and main.showEnglishHotkey) or "CTRL+ALT"):upper()
+	local needed = { }
 	for key in combo:gmatch("[^+%s]+") do
-		any = true
-		if not IsKeyDown(key:upper()) then
+		local name = hotkeyNames[key]
+		if name then
+			needed[name] = true
+		end
+	end
+	if not (needed.CTRL or needed.ALT or needed.SHIFT) then
+		return false
+	end
+	for name in pairs(needed) do
+		if not IsKeyDown(name) then
 			return false
 		end
 	end
-	return any
+	return true
 end
 
 function L10n.ShouldShowEnglish()
@@ -559,6 +575,9 @@ function L10n.Translate(text)
 	if type(text) ~= "string" or L10n.lang == "en" or text == "" then
 		return text
 	end
+	if s_find(text, "EN:", 1, true) then
+		return text
+	end
 	if not s_find(text, "[A-Za-z]") then
 		return text
 	end
@@ -585,6 +604,9 @@ function L10n.TranslateAlways(text)
 end
 
 local function maybeTranslate(text)
+	if type(text) == "string" and s_find(text, "EN:", 1, true) then
+		return text
+	end
 	if L10n.suspend == 0 and L10n.lang ~= "en" then
 		return L10n.Translate(text)
 	end

@@ -67,7 +67,13 @@ function listMode:Init(selBuildName, subPath)
 		self.controls.buildList:DeleteBuild(self.controls.buildList.selValue)
 	end)
 	self.controls.delete.enabled = function() return self.controls.buildList.selValue ~= nil end
-	self.controls.sort = new("DropDownControl"):DropDownControl({ "LEFT", self.controls.delete, "RIGHT" }, { 8, 0, 140, 20 }, buildSortDropList, function(index, value)
+	self.controls.langToggle = new("ButtonControl"):ButtonControl({ "LEFT", self.controls.delete, "RIGHT" }, { 8, 0, 36, 20 }, function()
+		return (L10n and L10n.lang == "en") and "EN" or "RU"
+	end, function()
+		main:ToggleUiLanguage()
+	end)
+	self.controls.langToggle.tooltipText = "Interface language"
+	self.controls.sort = new("DropDownControl"):DropDownControl({ "LEFT", self.controls.langToggle, "RIGHT" }, { 8, 0, 140, 20 }, buildSortDropList, function(index, value)
 		main.buildSortMode = value.sortMode
 		self:SortList()
 	end)
