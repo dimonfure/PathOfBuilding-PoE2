@@ -1,11 +1,11 @@
 <?xml version='1.0' encoding='UTF-8'?>
 <PoBVersion>
-	<Version number="0.28.1" branch="ru-mod" platform="win32" />
+	<Version number="0.28.1.1" branch="ru-mod" platform="win32" />
 	<Source part="default" url="https://raw.githubusercontent.com/dimonfure/RuPathOfBuilding-PoE2/{branch}/" />
 	<Source part="runtime" platform="win32" url="https://raw.githubusercontent.com/dimonfure/RuPathOfBuilding-PoE2/{branch}/runtime/" />
 	<Source part="program" url="https://raw.githubusercontent.com/dimonfure/RuPathOfBuilding-PoE2/{branch}/src/" />
 	<Source part="tree" url="https://raw.githubusercontent.com/dimonfure/RuPathOfBuilding-PoE2/{branch}/src/" />
-	<File name="changelog.txt" part="default" sha1="6b5311027e4ace0dbfc5eddc2208690fea8e466e" />
+	<File name="changelog.txt" part="default" sha1="b3d6d88506554e93e8e877593487f40e505f9a0f" />
 	<File name="help.txt" part="default" sha1="5d25d243bee80902be94305994b32e3c5d507c67" />
 	<File name="LICENSE.md" part="default" sha1="e81bd01e60cdf8646f3308ec71fa0e8e638d544e" />
 	<File name="Assets/ascendancypassiveheaderleft.png" part="program" sha1="c1c73a71cc742de4f2964da78e9ed8841ab7039d" />
@@ -1366,10 +1366,10 @@
 	<File name="L10n/fonts/var_bold.png" part="program" sha1="8c132adf5ec2d6c6fc2a179e8ce4a966336305b6" />
 	<File name="L10n/glyphs.lua" part="program" sha1="f5b6d10f7258091177992b5430417e34f1ecc710" />
 	<File name="L10n/guide_translation_instructions.txt" part="program" sha1="cd34829413d93b5b2139ebe93a06a59937f50217" />
-	<File name="L10n/ru.lua" part="program" sha1="9a4982a9780c072c13170d222a217035d961883b" />
+	<File name="L10n/ru.lua" part="program" sha1="24468cc972e40ed03e13b50c80a60b899a39c24e" />
 	<File name="L10n/ru_exact.tsv" part="program" sha1="39a0e729cca551373013c739145fe782f3d65968" />
 	<File name="L10n/ru_stats.tsv" part="program" sha1="019cf8d064dc42c4ec6135c04c7b7c94dc054251" />
-	<File name="Launch.lua" part="program" sha1="1e5b3b99eb72a357f7115cc112305562b4a01818" />
+	<File name="Launch.lua" part="program" sha1="8d22f4835b0a6f87ff9cc198c503e3ca46736d10" />
 	<File name="LaunchServer.lua" part="program" sha1="ecd687c6a053e862232c4dca177ef9d1d92e9ab2" />
 	<File name="Modules/BreakdownGraph.lua" part="program" sha1="8bd64dcbd500475c8a958aabef87099c93fc33ee" />
 	<File name="Modules/Build.lua" part="program" sha1="1fc62dd181d3b4c58938de82b81bb4ffc1e0d17f" />
@@ -1398,8 +1398,8 @@
 	<File name="Modules/GuideSync.lua" part="program" sha1="9aaf203957330aff93e8044ae09901b4a1aaa8b2" />
 	<File name="Modules/ItemSlotHelper.lua" part="program" sha1="72d614f0cdaf15826d86d1096e8121f182142074" />
 	<File name="Modules/ItemTools.lua" part="program" sha1="392c0a4b29ce6089bc140a52a785fb178143373c" />
-	<File name="Modules/L10n.lua" part="program" sha1="56ad4dd65aac973186b54107fce7f3c87cdae7ba" />
-	<File name="Modules/Main.lua" part="program" sha1="d34102f6085e2e94743549b418d2f742e402fc01" />
+	<File name="Modules/L10n.lua" part="program" sha1="5eb06d3d2b9eef3f6f897594ff1830ed1091b035" />
+	<File name="Modules/Main.lua" part="program" sha1="9b78026de44bbb976bc402d3b7217df90e887d7a" />
 	<File name="Modules/ModParser.lua" part="program" sha1="75f69205e229e04b9965c2b8dafb58f0493798c3" />
 	<File name="Modules/ModTools.lua" part="program" sha1="3a11156039ee5940d68cb3a86faf3b57a78b826b" />
 	<File name="Modules/StatDescriber.lua" part="program" sha1="8ae9c8b55e39698b9a5cd210f6c806d89096a9bf" />

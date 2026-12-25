@@ -31,6 +31,7 @@ class ManifestForkTests(unittest.TestCase):
         updated = (ROOT / "manifest-updated.xml").read_text(encoding="utf-8")
         self.assertIn('branch="ru-mod"', updated)
         self.assertIn('platform="win32"', updated)
+        self.assertRegex(updated, r'number="\d+\.\d+\.\d+(?:\.\d+)?"')
         self.assertIn("dimonfure/RuPathOfBuilding-PoE2/{branch}/", updated)
         self.assertNotIn("PathOfBuildingCommunity/PathOfBuilding-PoE2", updated)
         for name in (
@@ -72,6 +73,24 @@ class ManifestForkTests(unittest.TestCase):
             if created_changelog:
                 src_changelog.unlink(missing_ok=True)
             (ROOT / "manifest-updated.xml").unlink(missing_ok=True)
+
+    def test_four_part_version_is_accepted(self) -> None:
+        proc = subprocess.run(
+            [
+                sys.executable,
+                str(ROOT / "update_manifest.py"),
+                "--quiet",
+                "--set-version",
+                "0.28.1.1",
+            ],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
+        updated = (ROOT / "manifest-updated.xml").read_text(encoding="utf-8")
+        self.assertIn('number="0.28.1.1"', updated)
+        (ROOT / "manifest-updated.xml").unlink(missing_ok=True)
 
 
 if __name__ == "__main__":

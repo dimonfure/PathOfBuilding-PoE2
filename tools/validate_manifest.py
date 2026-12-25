@@ -28,6 +28,7 @@ REQUIRED = {
     "Launch.lua",
 }
 FORK = "dimonfure/RuPathOfBuilding-PoE2"
+VERSION_RE = re.compile(r"^\d+\.\d+\.\d+(?:\.\d+)?$")
 
 
 def file_hashes(path: Path) -> tuple[str, str, str]:
@@ -54,8 +55,13 @@ def main() -> int:
             errors.append(f"branch is {version.get('branch')!r}, expected ru-mod")
         if version.get("platform") != "win32":
             errors.append(f"platform is {version.get('platform')!r}, expected win32")
-        if not version.get("number"):
+        number = version.get("number") or ""
+        if not number:
             errors.append("Version has no number")
+        elif not VERSION_RE.fullmatch(number):
+            errors.append(
+                f"Version number {number!r} must be three- or four-part numeric, e.g. 0.28.1 or 0.28.1.1"
+            )
 
     sources = list(root.findall("Source"))
     if not sources:

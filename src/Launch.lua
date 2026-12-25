@@ -41,6 +41,8 @@ function launch:OnInit()
 	self.lastUpdateCheck = GetTime()
 	self.subScripts = { }
 	self.startTime = startTime
+	-- IPv4 by default: Auto/IPv6 often fails SSL on Windows. Settings.xml can override this later.
+	self.connectionProtocol = 1
 	local firstRunFile = io.open("first.run", "r")
 	if firstRunFile then
 		firstRunFile:close()

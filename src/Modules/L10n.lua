@@ -399,7 +399,7 @@ local function translateCore(dict, core)
 	end
 	-- Resource warnings end with a comma-separated skill list; translate the sentence
 	-- before the item-name comma heuristic treats the last skill as a base type.
-	if s_find(core, "^You do not have enough ") then
+	if s_find(core, "^You do not have enough ") or s_find(core, "^You do not meet the ") then
 		for _, rule in ipairs(dict.patterns) do
 			if s_find(core, rule[1]) then
 				return (core:gsub(rule[1], rule[2], 1))

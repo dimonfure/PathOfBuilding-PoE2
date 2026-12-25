@@ -10,6 +10,9 @@ import xml.etree.ElementTree as Et
 from typing import Any, Callable
 
 alphanumeric_pattern = re.compile(r"(\d+)")
+# Upstream uses three-part semver (0.28.1). This fork also publishes four-part
+# Russian rebuilds such as 0.28.1.1.
+version_pattern = re.compile(r"^\d+\.\d+\.\d+(?:\.\d+)?$")
 
 
 def _exclude_file(file_patterns: set[str], path: pathlib.Path) -> bool:
@@ -62,7 +65,7 @@ def _alphanumeric(key: str) -> list[int | str]:
 def create_manifest(version: str | None = None, replace: bool = False) -> None:
     """Generate new SHA1 hashes and version number for Path of Building's manifest file.
 
-    :param version: Three-part version number following https://semver.org/.
+    :param version: Three- or four-part version number, e.g. 0.28.1 or 0.28.1.1.
     :param replace: Whether to overwrite the existing manifest file.
     :return:
     """
@@ -79,6 +82,11 @@ def create_manifest(version: str | None = None, replace: bool = False) -> None:
     if (new_version := version or old_version.get("number")) is None:
         logging.critical(f"Manifest file in {base_path} has no attribute 'number'")
         return
+    if not version_pattern.fullmatch(new_version):
+        logging.critical(
+            f"Version '{new_version}' must be three- or four-part numeric, e.g. 0.28.1 or 0.28.1.1"
+        )
+        raise SystemExit(1)
 
     config = configparser.ConfigParser()
     try:

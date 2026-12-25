@@ -94,7 +94,7 @@ function main:Init()
 	end
 
 	self.buildSortMode = "NAME"
-	self.connectionProtocol = 0
+	self.connectionProtocol = 1
 	self.nodePowerTheme = "RED/BLUE"
 	self.colorPositive = defaultColorCodes.POSITIVE
 	self.colorNegative = defaultColorCodes.NEGATIVE
@@ -650,7 +650,13 @@ function main:LoadSettings(ignoreBuild)
 				if node.attrib.buildSortMode then
 					self.buildSortMode = node.attrib.buildSortMode
 				end
-				launch.connectionProtocol = tonumber(node.attrib.connectionProtocol)
+				if node.attrib.connectionProtocol then
+					local savedProtocol = tonumber(node.attrib.connectionProtocol)
+					if savedProtocol ~= nil then
+						launch.connectionProtocol = savedProtocol
+						self.connectionProtocol = savedProtocol
+					end
+				end
 				launch.proxyURL = node.attrib.proxyURL
 				if node.attrib.buildPath then
 					self.buildPath = node.attrib.buildPath
@@ -1033,6 +1039,11 @@ function main:OpenOptionsPopup(savedState)
 
 	drawSectionHeader("app", "Application options")
 
+	if launch.connectionProtocol ~= nil then
+		self.connectionProtocol = launch.connectionProtocol
+	elseif self.connectionProtocol == nil then
+		self.connectionProtocol = 1
+	end
 	controls.connectionProtocol = new("DropDownControl"):DropDownControl({ "TOPLEFT", controls.sectionAnchor, "TOPLEFT" }, { currentX + defaultLabelPlacementX, currentY, 100, 18 }, {
 		{ label = "Auto", protocol = 0 },
 		{ label = "IPv4", protocol = 1 },
@@ -1042,7 +1053,7 @@ function main:OpenOptionsPopup(savedState)
 	end)
 	controls.connectionProtocolLabel = new("LabelControl"):LabelControl({ "RIGHT", controls.connectionProtocol, "LEFT" }, { defaultLabelSpacingPx, 0, 0, 16 }, "^7Connection Protocol:")
 	controls.connectionProtocol.tooltipText = "Changes which protocol is used when downloading updates and importing builds."
-	controls.connectionProtocol:SelByValue(launch.connectionProtocol, "protocol")
+	controls.connectionProtocol:SelByValue(self.connectionProtocol, "protocol")
 
 	nextRow()
 	controls.proxyType = new("DropDownControl"):DropDownControl({ "TOPLEFT", controls.sectionAnchor, "TOPLEFT" }, { currentX + defaultLabelPlacementX, currentY, 80, 18 }, {
