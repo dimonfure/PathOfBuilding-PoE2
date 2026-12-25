@@ -87,10 +87,10 @@ def create_manifest(version: str | None = None, replace: bool = False) -> None:
         logging.critical(f"Manifest configuration file not found in path '{base_path}'")
         return
 
-    # Fork updates come from dimonfure/PathOfBuilding-PoE2. The program glob
+    # Fork updates come from dimonfure/RuPathOfBuilding-PoE2. The program glob
     # includes src/L10n and Guides tab files (Classes/GuidesTab.lua,
     # Modules/GuideSync.lua, Data/Guides) unless they are listed in exclude-*.
-    base_url = "https://raw.githubusercontent.com/dimonfure/PathOfBuilding-PoE2/{branch}/"
+    base_url = "https://raw.githubusercontent.com/dimonfure/RuPathOfBuilding-PoE2/{branch}/"
     parts: list[dict[str, str]] = []
     for part in config.sections():
         url = base_url + config[part]["path"]

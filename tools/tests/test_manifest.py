@@ -31,7 +31,7 @@ class ManifestForkTests(unittest.TestCase):
         updated = (ROOT / "manifest-updated.xml").read_text(encoding="utf-8")
         self.assertIn('branch="ru-mod"', updated)
         self.assertIn('platform="win32"', updated)
-        self.assertIn("dimonfure/PathOfBuilding-PoE2/{branch}/", updated)
+        self.assertIn("dimonfure/RuPathOfBuilding-PoE2/{branch}/", updated)
         self.assertNotIn("PathOfBuildingCommunity/PathOfBuilding-PoE2", updated)
         for name in (
             "L10n/guide_translation_instructions.txt",

@@ -1,4 +1,4 @@
-"""Update guide_sync.exe from GitHub Releases of dimonfure/PathOfBuilding-PoE2.
+"""Update guide_sync.exe from GitHub Releases of dimonfure/RuPathOfBuilding-PoE2.
 
 Safe to call offline or when the fork has no release yet: those cases return a
 status payload and leave the installed executable untouched.
@@ -19,7 +19,7 @@ from typing import Any, Callable
 
 from paths import PACKAGE_DIR, repo_root
 
-FORK_REPO = "dimonfure/PathOfBuilding-PoE2"
+FORK_REPO = "dimonfure/RuPathOfBuilding-PoE2"
 EXE_NAME = "guide_sync.exe"
 SHA_NAME = "guide_sync.exe.sha256"
 USER_AGENT = "PathOfBuilding-PoE2-RU-guide-sync"

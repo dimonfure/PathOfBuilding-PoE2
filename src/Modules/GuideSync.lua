@@ -864,8 +864,8 @@ function GuideSync.OpenOllamaInstall()
 	OpenURL("https://ollama.com/download")
 end
 
-local FORK_RELEASES_LATEST = "https://api.github.com/repos/dimonfure/PathOfBuilding-PoE2/releases/latest"
-local FORK_RELEASES_LIST = "https://api.github.com/repos/dimonfure/PathOfBuilding-PoE2/releases"
+local FORK_RELEASES_LATEST = "https://api.github.com/repos/dimonfure/RuPathOfBuilding-PoE2/releases/latest"
+local FORK_RELEASES_LIST = "https://api.github.com/repos/dimonfure/RuPathOfBuilding-PoE2/releases"
 local CLI_EXE_NAME = "guide_sync.exe"
 local CLI_SHA_NAME = "guide_sync.exe.sha256"
 

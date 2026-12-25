@@ -27,7 +27,7 @@ REQUIRED = {
     "UpdateCheck.lua",
     "Launch.lua",
 }
-FORK = "dimonfure/PathOfBuilding-PoE2"
+FORK = "dimonfure/RuPathOfBuilding-PoE2"
 
 
 def file_hashes(path: Path) -> tuple[str, str, str]:

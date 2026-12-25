@@ -1506,10 +1506,10 @@ function main:SetManifestBranch(branchName)
 	end
 	local changed = false
 	local forkSources = {
-		default = "https://raw.githubusercontent.com/dimonfure/PathOfBuilding-PoE2/{branch}/",
-		runtime = "https://raw.githubusercontent.com/dimonfure/PathOfBuilding-PoE2/{branch}/runtime/",
-		program = "https://raw.githubusercontent.com/dimonfure/PathOfBuilding-PoE2/{branch}/src/",
-		tree = "https://raw.githubusercontent.com/dimonfure/PathOfBuilding-PoE2/{branch}/src/",
+		default = "https://raw.githubusercontent.com/dimonfure/RuPathOfBuilding-PoE2/{branch}/",
+		runtime = "https://raw.githubusercontent.com/dimonfure/RuPathOfBuilding-PoE2/{branch}/runtime/",
+		program = "https://raw.githubusercontent.com/dimonfure/RuPathOfBuilding-PoE2/{branch}/src/",
+		tree = "https://raw.githubusercontent.com/dimonfure/RuPathOfBuilding-PoE2/{branch}/src/",
 	}
 	for _, node in ipairs(localManXML[1]) do
 		if type(node) == "table" then

@@ -94,11 +94,11 @@ scriptPath = scriptPath or scriptFallback or "."
 local runtimePath, runtimeFallback = GetRuntimePath()
 runtimePath = runtimePath or runtimeFallback or scriptPath
 
--- Russian fork updates always come from dimonfure/PathOfBuilding-PoE2 on ru-mod.
+-- Russian fork updates always come from dimonfure/RuPathOfBuilding-PoE2 on ru-mod.
 -- Missing branch/source used to abort with "Invalid local manifest".
 local FORK_BRANCH = "ru-mod"
 local FORK_PLATFORM = "win32"
-local FORK_HOST = "dimonfure/PathOfBuilding-PoE2"
+local FORK_HOST = "dimonfure/RuPathOfBuilding-PoE2"
 local function forkSourceUrl(part)
 	if part == "runtime" then
 		return "https://raw.githubusercontent.com/" .. FORK_HOST .. "/{branch}/runtime/"

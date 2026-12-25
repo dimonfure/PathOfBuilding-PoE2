@@ -73,7 +73,7 @@ function launch:OnInit()
 					self.versionPlatform = node.attrib.platform
 				elseif node.elem == "Source" then
 					local url = node.attrib.url or ""
-					if url:find("dimonfure/PathOfBuilding-PoE2", 1, true) then
+					if url:find("dimonfure/RuPathOfBuilding-PoE2", 1, true) then
 						self.forkUpdateSource = true
 					end
 				end
@@ -127,7 +127,7 @@ function launch:OnInit()
 				for _, node in ipairs(localManXML[1]) do
 					if type(node) == "table" and node.elem == "Source" then
 						local url = node.attrib.url or ""
-						if url:find("dimonfure/PathOfBuilding-PoE2", 1, true) then
+						if url:find("dimonfure/RuPathOfBuilding-PoE2", 1, true) then
 							self.forkUpdateSource = true
 						end
 					end
