@@ -1015,8 +1015,6 @@ function calcs.initEnv(build, mode, override, specEnv)
 		modDB:NewMod("SoulEaterMax", "BASE", 45, "Base")
 		modDB:NewMod("Multiplier:IntensityLimit", "BASE", 3, "Base")
 		modDB:NewMod("Multiplier:DemonFlameMaximum", "BASE", 10, "Base")
-		modDB:NewMod("Damage", "INC", data.characterConstants["damage_+%_per_10_rampage_stacks"], "Base", { type = "Multiplier", var = "Rampage", limit = data.characterConstants["max_rampage_stacks"] / 20, div = 20 })
-		modDB:NewMod("MovementSpeed", "INC", data.characterConstants["movement_velocity_+%_per_10_rampage_stacks"], "Base", { type = "Multiplier", var = "Rampage", limit = data.characterConstants["max_rampage_stacks"] / 20, div = 20 })
 		modDB:NewMod("Speed", "INC", 1, "Base", ModFlag.Attack, { type = "Multiplier", var = "SoulEater"})
 		modDB:NewMod("Speed", "INC", 1, "Base", ModFlag.Cast, { type = "Multiplier", var = "SoulEater" })
 		modDB:NewMod("WarcrySpeed", "INC", 1, "Base", 0, KeywordFlag.Warcry, { type = "Multiplier", var = "SoulEater" })
@@ -1932,7 +1930,8 @@ function calcs.initEnv(build, mode, override, specEnv)
 	env.modDB:AddList(calcs.buildModListForNodeList(env, env.allocNodes, true))
 
 	if not override or (override and not override.extraJewelFuncs) then
-		override = override or {}
+		-- Copy so that the caller's table does not keep this environment alive through the actor
+		override = copyTable(override or {}, true)
 		override.extraJewelFuncs = new("ModList"):ModList()
 		override.extraJewelFuncs.actor = env.player
 		for _, mod in ipairs(env.modDB:Tabulate("LIST", nil, "ExtraJewelFunc")) do
