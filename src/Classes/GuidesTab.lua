@@ -442,6 +442,11 @@ function GuidesTabClass:OpenSelected()
 	if not self.selected then
 		return
 	end
+	local source = self.selected.source or (self.selected.meta and self.selected.meta.source)
+	if GuideSync.IsWebSource(source) then
+		self:OpenLiveGuide()
+		return
+	end
 	local name = self:EnglishUi() and "/guide_en.html" or "/guide.html"
 	local path = GuideSync.GuideDir(self.selected.id) .. name
 	local file = io.open(path, "rb")
@@ -454,6 +459,36 @@ function GuidesTabClass:OpenSelected()
 	if not ok then
 		self.progress = T(err or "Could not open the guide")
 	end
+end
+
+-- Opens the live site with the pre-translated overlay. guide_sync open only writes the
+-- extension files and starts the browser; it never starts or calls Ollama.
+function GuidesTabClass:OpenLiveGuide()
+	local guide = self.selected
+	local args = { "open", "--id", guide.id }
+	if self:EnglishUi() then
+		t_insert(args, 1, "--no-translate")
+	end
+	self.progress = T("Opening guide...")
+	GuideSync.RunBackground(args, function(ok, log)
+		if not ok then
+			-- An older guide_sync.exe without "open": show the offline copy or the plain site.
+			local offline = GuideSync.GuideDir(guide.id) .. (self:EnglishUi() and "/guide_en.html" or "/guide.html")
+			if not GuideSync.OpenGuideHtml(offline) then
+				OpenURL(guide.source or (guide.meta and guide.meta.source))
+			end
+			self.progress = T("Could not open the guide") .. ": " .. tostring(log or "")
+			return
+		end
+		local result = GuideSync.LastResult(log) or { }
+		if result.overlay == false then
+			self.progress = T("No Edge or Chrome found: guide opened without translation")
+		elseif result.has_translation == false and not self:EnglishUi() then
+			self.progress = T("Guide opened. Click Update to pre-translate it")
+		else
+			self.progress = T("Guide opened")
+		end
+	end, { tag = "open", progressFile = GuideSync.EnsureUserData() .. "/.open-progress.txt" })
 end
 
 local function metaText(value)

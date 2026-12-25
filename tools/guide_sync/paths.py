@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import sys
 from pathlib import Path
 
 PACKAGE_DIR = Path(__file__).resolve().parent
@@ -100,6 +101,36 @@ def guide_dir(root: Path, guide_id: str) -> Path:
     if user:
         return user / "guides" / guide_id
     return root / "src" / "Data" / "Guides" / guide_id
+
+
+def extension_template_dir(root: Path | None = None) -> Path:
+    """Manifest V3 template. PyInstaller unpacks --add-data files under sys._MEIPASS."""
+    candidates = []
+    bundle = getattr(sys, "_MEIPASS", None)
+    if bundle:
+        candidates.append(Path(bundle) / "extension")
+    candidates.append(PACKAGE_DIR / "extension")
+    if root is not None:
+        candidates.append(root / "tools" / "guide_sync" / "extension")
+    for candidate in candidates:
+        if (candidate / "manifest.json").is_file():
+            return candidate
+    raise FileNotFoundError("Browser extension template not found (tools/guide_sync/extension)")
+
+
+def live_dir(root: Path) -> Path:
+    user = data_dir()
+    if user:
+        return user
+    return root / "tools" / "guide_sync"
+
+
+def browser_extension_dir(root: Path) -> Path:
+    return live_dir(root) / "browser_extension"
+
+
+def browser_profile_dir(root: Path) -> Path:
+    return live_dir(root) / "browser_profile"
 
 
 def progress_path() -> Path:

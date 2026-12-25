@@ -1,0 +1,21 @@
+{
+  "manifest_version": 3,
+  "name": "PoB RU: перевод гайдов PoE 2",
+  "version": "1.0.0",
+  "description": "Shows Path of Building RU pre-translated guide text and PoE 2 glossary terms on the live guide page. Works offline, never calls a language model.",
+  "permissions": ["storage"],
+  "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": ["glossary_data.js", "translations_data.js", "content.js"],
+      "run_at": "document_idle",
+      "all_frames": false
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": ["translations_data.json"],
+      "matches": ["http://*/*", "https://*/*"]
+    }
+  ]
+}

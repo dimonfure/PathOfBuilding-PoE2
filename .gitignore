@@ -60,6 +60,8 @@ tools/guide_sync/.progress.txt
 tools/guide_sync/.paste.txt
 tools/guide_sync/sync.log
 tools/guide_sync/*.bak
+tools/guide_sync/browser_extension/
+tools/guide_sync/browser_profile/
 src/Data/Guides/*
 !src/Data/Guides/.gitkeep
 

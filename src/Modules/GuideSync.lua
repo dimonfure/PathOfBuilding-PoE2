@@ -508,7 +508,7 @@ function GuideSync.FindCli()
 	return nil
 end
 
-function GuideSync.BuildCommand(args)
+function GuideSync.BuildCommand(args, tag)
 	local cli = GuideSync.FindCli()
 	if not cli then
 		return nil, "Could not find tools/guide_sync or guide_sync.exe"
@@ -519,7 +519,8 @@ function GuideSync.BuildCommand(args)
 	for _, arg in ipairs(args) do
 		argv[#argv + 1] = tostring(arg)
 	end
-	local argsFile = dataDir .. "/.cli-args.json"
+	-- A tagged command (open) can run while a sync is still reading its own file.
+	local argsFile = dataDir .. "/.cli-args" .. (tag and ("-" .. tag) or "") .. ".json"
 	if not GuideSync.SaveJson(argsFile, argv) then
 		return nil, "Could not write guide_sync arguments"
 	end
@@ -619,15 +620,24 @@ local RUNNER = [[
 	return log, exitCode
 ]]
 
-function GuideSync.RunBackground(args, callback)
-	local cmd, err = GuideSync.BuildCommand(args)
+function GuideSync.LastResult(log)
+	local payload = lastJsonLine(log)
+	local data = payload and dkjson.decode(payload)
+	return type(data) == "table" and data or nil
+end
+
+-- opts.tag and opts.progressFile keep a quick command (open) from touching the
+-- arguments and progress bar of a sync that is still running.
+function GuideSync.RunBackground(args, callback, opts)
+	opts = opts or { }
+	local cmd, err = GuideSync.BuildCommand(args, opts.tag)
 	if not cmd then
 		if callback then
 			callback(false, err)
 		end
 		return nil, err
 	end
-	local progressFile = GuideSync.ProgressPath()
+	local progressFile = opts.progressFile or GuideSync.ProgressPath()
 	GuideSync.WriteFile(progressFile, "Starting...\n")
 	local id = LaunchSubScript(RUNNER, "", "", GuideSync.WrapCliCommand(cmd), progressFile)
 	if not id then
@@ -685,11 +695,17 @@ function GuideSync.TranslateProgress(message)
 		["write english original"] = "Writing English original",
 		["done"] = "Done",
 		["split blocks"] = "Splitting blocks",
+		["collect segments"] = "Collecting guide text",
+		["unload model"] = "Freeing GPU memory",
 		["write output"] = "Writing output",
 		["Starting..."] = "Starting...",
 		["Done"] = "Done",
 	}
 	return mapped[message] or message
+end
+
+function GuideSync.IsWebSource(source)
+	return type(source) == "string" and source:lower():match("^https?://") ~= nil
 end
 
 function GuideSync.OpenGuideHtml(htmlPath)

@@ -11,7 +11,11 @@ from blocks import apply_translation, block_hash, extract_blocks, llm_text, rend
 from cache import TranslationCache
 from detect import detect_site, is_cloudflare_stub, sha256_text
 from dictionary import Dictionary
+from glossary import Glossary
 from htmlguide import download_images, rewrite_local_images, sanitize_html
+from instructions import load_instructions
+from ollama import OllamaSession
+from overlay import extract_segments, load_translations, save_translations, translate_segments, translations_path
 from paths import cache_path, guide_dir, l10n_exact, l10n_stats, progress_path, translator_config
 from pobcode import convert_planner, convert_planner_url, is_planner_url
 from render import write_guide_html
@@ -152,9 +156,39 @@ def resolve_source(
     raise SourceError(f"Guide {guide.get('id')} has no source")
 
 
-def inspect_guide(root: Path, guide: dict[str, Any], *, path: str | None = None, text: str | None = None) -> dict[str, Any]:
+def is_live_guide(guide: dict[str, Any], *, path: str | None = None, text: str | None = None) -> bool:
+    """Web guides open as the live site with a pre-translated overlay instead of offline HTML."""
+    return path is None and text is None and str(guide.get("source") or "").startswith(("http://", "https://"))
+
+
+def make_session(config: dict[str, Any]) -> OllamaSession:
+    return OllamaSession(
+        str(config.get("base_url") or ""),
+        str(config.get("model") or ""),
+        provider=config.get("provider"),
+        timeout=float(config.get("timeout") or 10),
+        autostart=bool(config.get("autostart_ollama", True)),
+        log=lambda message: print(f"[ollama] {message}", flush=True),
+    )
+
+
+def _close_session(session: OllamaSession, progress: Progress | None) -> None:
+    if session.used:
+        emit_progress(progress, "unload model", 96)
+    session.close()
+
+
+def inspect_guide(
+    root: Path,
+    guide: dict[str, Any],
+    *,
+    path: str | None = None,
+    text: str | None = None,
+    use_cache_headers: bool = True,
+) -> dict[str, Any]:
     previous = load_previous_meta(root, guide["id"])
-    html, kind, origin, http_meta = resolve_source(guide, path=path, text=text, previous=previous, root=root)
+    validators = previous if use_cache_headers else {}
+    html, kind, origin, http_meta = resolve_source(guide, path=path, text=text, previous=validators, root=root)
     if http_meta.get("not_modified"):
         return {
             "html": html,
@@ -394,6 +428,86 @@ def _translate_blocks(
     return translated_blocks, cached_blocks, what_changed_parts
 
 
+def _sync_live(
+    root: Path,
+    guide: dict[str, Any],
+    info: dict[str, Any],
+    *,
+    no_translate: bool,
+    identity: bool,
+    session: OllamaSession | None,
+    progress: Progress | None,
+) -> dict[str, Any]:
+    previous = info["previous"]
+    parsed = info["parsed"]
+    out_dir = guide_dir(root, guide["id"])
+    out_dir.mkdir(parents=True, exist_ok=True)
+    if no_translate:
+        emit_progress(progress, "write output", 90)
+        meta = _base_meta(
+            guide,
+            info,
+            what_changed=parsed.get("what_changed") or previous.get("what_changed") or "",
+            block_count=int(previous.get("block_count") or 0),
+        )
+        save_json(out_dir / "meta.json", meta)
+        emit_progress(progress, "done", 100)
+        result = {"ok": True, "id": guide["id"], "changed": True, "translated_blocks": 0, "cached_blocks": 0}
+        result.update(_result_meta(guide, meta, previous))
+        return result
+
+    emit_progress(progress, "collect segments", 15)
+    instructions = load_instructions(root)
+    dictionary = Dictionary(l10n_exact(root), l10n_stats(root), instructions.terms)
+    segments = extract_segments(info["html"], Glossary.from_dictionary(dictionary))
+    config = load_translator_config(translator_config(root))
+    own_session = None
+    if session is None and not identity:
+        session = own_session = make_session(config)
+    translator = Translator(config, identity=identity, system_prompt=instructions.system, session=session)
+    cache = TranslationCache(cache_path(root))
+    old_keys = set((load_translations(out_dir).get("entries") or {}).keys())
+    def report(message: str, percent: int) -> None:
+        emit_progress(progress, message, percent)
+
+    try:
+        entries, translated, cached = translate_segments(segments, dictionary, cache, translator, report)
+    except Exception:
+        cache.save()
+        raise
+    finally:
+        if own_session is not None:
+            _close_session(own_session, progress)
+
+    emit_progress(progress, "write output", 95)
+    what_changed = parsed.get("what_changed") or ""
+    if old_keys:
+        fresh = [entry["en"][:160] for key, entry in entries.items() if key not in old_keys]
+        if fresh:
+            what_changed = (what_changed + " | " if what_changed else "") + "Обновлены фрагменты: " + "; ".join(fresh[:5])
+    meta = _base_meta(guide, info, what_changed=what_changed, block_count=len(segments))
+    save_translations(
+        out_dir,
+        guide_id=guide["id"],
+        url=str(guide.get("source") or info["origin"]),
+        model="identity" if translator.identity else translator.model,
+        generated=_sync_stamp(),
+        entries=entries,
+    )
+    save_json(out_dir / "meta.json", meta)
+    cache.save()
+    emit_progress(progress, "done", 100)
+    result = {
+        "ok": True,
+        "id": guide["id"],
+        "changed": True,
+        "translated_blocks": translated,
+        "cached_blocks": cached,
+    }
+    result.update(_result_meta(guide, meta, previous))
+    return result
+
+
 def sync_guide(
     root: Path,
     guide: dict[str, Any],
@@ -403,19 +517,24 @@ def sync_guide(
     force: bool = False,
     identity: bool = False,
     no_translate: bool = False,
+    session: OllamaSession | None = None,
     progress: Progress | None = None,
 ) -> dict[str, Any]:
     emit_progress(progress, f"sync {guide['id']}: fetch", 5)
-    try:
-        info = inspect_guide(root, guide, path=path, text=text)
-    except GuardError:
-        _backup_previous(guide_dir(root, guide["id"]))
-        raise
-    previous = info["previous"]
     out_dir = guide_dir(root, guide["id"])
     english_html = out_dir / "guide_en.html"
     translated_html = out_dir / "guide.html"
-    ready = english_html.is_file() and (no_translate or translated_html.is_file())
+    live = is_live_guide(guide, path=path, text=text)
+    if live:
+        ready = (out_dir / "meta.json").is_file() and (no_translate or translations_path(out_dir).is_file())
+    else:
+        ready = english_html.is_file() and (no_translate or translated_html.is_file())
+    try:
+        info = inspect_guide(root, guide, path=path, text=text, use_cache_headers=ready)
+    except GuardError:
+        _backup_previous(out_dir)
+        raise
+    previous = info["previous"]
     if (info.get("not_modified") or info["unchanged"]) and not force and ready:
         emit_progress(progress, "unchanged, skip translation", 100)
         parsed = info.get("parsed") or previous
@@ -437,6 +556,17 @@ def sync_guide(
         raise
 
     parsed["content_html"] = sanitize_html(parsed.get("content_html") or "")
+
+    if live:
+        return _sync_live(
+            root,
+            guide,
+            info,
+            no_translate=no_translate,
+            identity=identity,
+            session=session,
+            progress=progress,
+        )
 
     if no_translate:
         emit_progress(progress, "write english original", 90)
@@ -483,9 +613,14 @@ def sync_guide(
     out_dir.mkdir(parents=True, exist_ok=True)
     parsed["content_html"] = _localize_images(out_dir, parsed["content_html"], info.get("origin") or "")
     tree, blocks = extract_blocks(parsed["content_html"])
-    dictionary = Dictionary(l10n_exact(root), l10n_stats(root))
+    instructions = load_instructions(root)
+    dictionary = Dictionary(l10n_exact(root), l10n_stats(root), instructions.terms)
     cache = TranslationCache(cache_path(root))
-    translator = Translator(load_translator_config(translator_config(root)), identity=identity)
+    config = load_translator_config(translator_config(root))
+    own_session = None
+    if session is None and not identity:
+        session = own_session = make_session(config)
+    translator = Translator(config, identity=identity, system_prompt=instructions.system, session=session)
     try:
         translated_blocks, cached_blocks, what_changed_parts = _translate_blocks(
             blocks, dictionary, cache, translator, previous, progress
@@ -493,6 +628,9 @@ def sync_guide(
     except Exception:
         cache.save()
         raise
+    finally:
+        if own_session is not None:
+            _close_session(own_session, progress)
 
     emit_progress(progress, "write output", 95)
     content_html = render_tree(tree)

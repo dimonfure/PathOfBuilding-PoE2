@@ -10,11 +10,22 @@ from pathlib import Path
 
 from browse import browse_file
 from detect import detect_site
+from extension import build_extension
+from launcher import open_live_guide
 from pack import PackError, export_guide, import_guide
-from paths import guide_dir, guides_config, migrate_legacy_data, repo_root, set_data_dir
-from pipeline import GuardError, check_guide, persist_pasted_source, sync_guide
+from paths import (
+    browser_extension_dir,
+    browser_profile_dir,
+    guide_dir,
+    guides_config,
+    migrate_legacy_data,
+    repo_root,
+    set_data_dir,
+    translator_config,
+)
+from pipeline import GuardError, check_guide, make_session, persist_pasted_source, sync_guide
 from source import SourceError, is_text_path, title_from_text
-from store import SITES, STATUSES, find_guide, load_guides, save_guides
+from store import SITES, STATUSES, find_guide, load_guides, load_translator_config, save_guides
 
 SYNC_RESULT_FIELDS = (
     "updated",
@@ -156,23 +167,27 @@ def cmd_pause(args: argparse.Namespace) -> int:
     return 0
 
 
-def _run_each(args: argparse.Namespace, fn) -> int:
-    _require_id_for_override(args)
-    root = repo_root(args.root)
-    _, guides = _load(root)
-    selected = _select(guides, args.id)
+def _run_each(args: argparse.Namespace, fn, cleanup=None) -> int:
     results = []
     errors = 0
-    for item in selected:
-        try:
-            result = fn(root, item, args)
-            if "id" not in result:
-                result["id"] = item.get("id")
-            results.append(result)
-        except (GuardError, SourceError, RuntimeError, FileNotFoundError, PackError, TimeoutError, OSError, ValueError) as exc:
-            errors += 1
-            results.append({"ok": False, "id": item.get("id"), "error": str(exc)})
-            print(f"[err] {item.get('id')}: {exc}", flush=True)
+    try:
+        _require_id_for_override(args)
+        root = repo_root(args.root)
+        _, guides = _load(root)
+        selected = _select(guides, args.id)
+        for item in selected:
+            try:
+                result = fn(root, item, args)
+                if "id" not in result:
+                    result["id"] = item.get("id")
+                results.append(result)
+            except (GuardError, SourceError, RuntimeError, FileNotFoundError, PackError, TimeoutError, OSError, ValueError) as exc:
+                errors += 1
+                results.append({"ok": False, "id": item.get("id"), "error": str(exc)})
+                print(f"[err] {item.get('id')}: {exc}", flush=True)
+    finally:
+        if cleanup is not None:
+            cleanup()
     merge_sync_results(guides_config(root), results)
     _print_result({"ok": errors == 0, "results": results})
     return 1 if errors else 0
@@ -186,6 +201,11 @@ def cmd_check(args: argparse.Namespace) -> int:
 
 
 def cmd_sync(args: argparse.Namespace) -> int:
+    no_translate = bool(getattr(args, "no_translate", False))
+    session = None
+    if not args.identity and not no_translate:
+        session = make_session(load_translator_config(translator_config(repo_root(args.root))))
+
     def run(root, item, ns):
         return sync_guide(
             root,
@@ -194,10 +214,45 @@ def cmd_sync(args: argparse.Namespace) -> int:
             text=ns.text,
             force=ns.force,
             identity=ns.identity,
-            no_translate=bool(getattr(ns, "no_translate", False)),
+            no_translate=no_translate,
+            session=session,
         )
 
-    return _run_each(args, run)
+    def cleanup() -> None:
+        # One model load for all guides, then free the VRAM before the game starts.
+        if session is not None:
+            if session.used:
+                print("[ 99%] unload model", flush=True)
+            session.close()
+
+    return _run_each(args, run, cleanup)
+
+
+def cmd_open(args: argparse.Namespace) -> int:
+    """Open a web guide live with the pre-translated overlay. Never starts or calls Ollama."""
+    root = repo_root(args.root)
+    _, guides = _load(root)
+    item = find_guide(guides, args.id)
+    if not item:
+        raise SourceError(f"Unknown guide id: {args.id}")
+    url = str(item.get("source") or "")
+    if not url.startswith(("http://", "https://")):
+        raise SourceError("open handles web guides only; local guides use guide.html")
+    mode = "en" if getattr(args, "no_translate", False) else "ru"
+    ext_dir = browser_extension_dir(root)
+    built = build_extension(root, ext_dir, guides, open_id=args.id, mode=mode)
+    launched = open_live_guide(url, ext_dir, browser_profile_dir(root))
+    payload = {
+        "ok": True,
+        "opened": args.id,
+        "url": url,
+        "mode": mode,
+        "translations": built["entries"],
+        "has_translation": (guide_dir(root, args.id) / "translations.json").is_file(),
+    }
+    payload.update(launched)
+    _print_result(payload)
+    return 0
 
 
 def cmd_export(args: argparse.Namespace) -> int:
@@ -271,6 +326,10 @@ def build_parser() -> argparse.ArgumentParser:
     imp.add_argument("--id", required=True)
     imp.add_argument("--src", required=True)
     imp.set_defaults(func=cmd_import)
+
+    open_cmd = sub.add_parser("open", help="Open a web guide live with the RU overlay (no Ollama)")
+    open_cmd.add_argument("--id", required=True)
+    open_cmd.set_defaults(func=cmd_open)
 
     browse = sub.add_parser("browse")
     browse.set_defaults(func=cmd_browse)

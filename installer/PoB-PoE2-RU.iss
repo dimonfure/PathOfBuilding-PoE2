@@ -35,6 +35,7 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 
 [Files]
 ; Ship the repository layout. User guides, API keys and caches stay in Documents.
+; src\* includes src\L10n\ru_exact.tsv, ru_stats.tsv and guide_translation_instructions.txt (LLM rules for guide_sync).
 Source: "{#Src}\runtime\*"; DestDir: "{app}\runtime"; Flags: ignoreversion recursesubdirs createallsubdirs; \
   Excludes: "imgui.ini,*.log,.git,.git\*"
 Source: "{#Src}\src\*"; DestDir: "{app}\src"; Flags: ignoreversion recursesubdirs createallsubdirs; \
@@ -44,7 +45,7 @@ Source: "{#Src}\changelog.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Src}\help.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Src}\LICENSE.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Src}\tools\guide_sync\*"; DestDir: "{app}\tools\guide_sync"; Flags: ignoreversion recursesubdirs createallsubdirs; \
-  Excludes: "config.json,guides.json,translation_cache.json,.progress.txt,.paste.txt,sync.log,*.bak,__pycache__,__pycache__\*,tests,tests\*,*.pyc,.git,.git\*"
+  Excludes: "config.json,guides.json,translation_cache.json,.progress.txt,.paste.txt,sync.log,*.bak,__pycache__,__pycache__\*,tests,tests\*,*.pyc,.git,.git\*,\browser_extension,\browser_extension\*,\browser_profile,\browser_profile\*"
 
 [Icons]
 Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExe}"; WorkingDir: "{app}\runtime"
