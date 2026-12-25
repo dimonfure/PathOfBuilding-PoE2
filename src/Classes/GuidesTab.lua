@@ -14,6 +14,23 @@ local function trim(text)
 	return (text or ""):gsub("^%s+", ""):gsub("%s+$", "")
 end
 
+local function T(text)
+	if L10n and L10n.Translate then
+		return L10n.Translate(text)
+	end
+	return text
+end
+
+local function titleFromText(text, fallback)
+	for line in tostring(text or ""):gmatch("[^\r\n]+") do
+		local stripped = trim(line)
+		if stripped ~= "" then
+			return stripped:sub(1, 120)
+		end
+	end
+	return fallback or "Pasted guide"
+end
+
 function GuidesTabClass:GuidesTab(build)
 	self:ControlHost()
 	self:Control()
@@ -27,6 +44,7 @@ function GuidesTabClass:GuidesTab(build)
 	self.progressPercent = nil
 	self.progressMessage = ""
 	self.progressHoldUntil = nil
+	self.lastProgressPoll = 0
 
 	local prev
 	for i, site in ipairs(GuideSync.sites) do
@@ -49,26 +67,33 @@ function GuidesTabClass:GuidesTab(build)
 	self.controls.add = new("ButtonControl"):ButtonControl({ "LEFT", prev, "RIGHT" }, { 8, 0, 28, 20 }, "+", function()
 		self:OpenAddPopup()
 	end)
-	self.controls.refresh = new("ButtonControl"):ButtonControl({ "LEFT", self.controls.add, "RIGHT" }, { 4, 0, 90, 20 }, "Обновить", function()
+	self.controls.refresh = new("ButtonControl"):ButtonControl({ "LEFT", self.controls.add, "RIGHT" }, { 4, 0, 90, 20 }, "Update", function()
 		self:RunUpdate()
 	end)
-	self.controls.settings = new("ButtonControl"):ButtonControl({ "LEFT", self.controls.refresh, "RIGHT" }, { 4, 0, 160, 20 }, "Настройки перевода", function()
+	self.controls.settings = new("ButtonControl"):ButtonControl({ "LEFT", self.controls.refresh, "RIGHT" }, { 4, 0, 190, 20 }, "Translation settings", function()
 		self:OpenSettingsPopup()
 	end)
 
 	self.controls.changed = new("LabelControl"):LabelControl({ "TOPLEFT", self, "TOPLEFT" }, { 8, 36, 0, 32 }, function()
 		return self.changedText
 	end)
+	self.controls.changed.y = function()
+		return self:ToolbarBottom() + 4
+	end
 	self.controls.changed.width = function()
 		return self.width - 16
 	end
 
 	self.controls.guideList = new("ListControl"):ListControl({ "TOPLEFT", self, "TOPLEFT" }, { 8, 72, 0, 0 }, 18, "VERTICAL", false, self.filtered)
+	self.controls.guideList.userText = true
+	self.controls.guideList.y = function()
+		return self:ContentTop()
+	end
 	self.controls.guideList.width = function()
 		return math.max(280, math.floor(self.width * 0.42))
 	end
 	self.controls.guideList.height = function()
-		return self.height - 140 - self:ProgressReserve()
+		return self.height - self:ContentTop() - 68 - self:ProgressReserve()
 	end
 	self.controls.guideList.GetRowValue = function(_, column, _, value)
 		if column ~= 1 or not value then
@@ -76,7 +101,7 @@ function GuidesTabClass:GuidesTab(build)
 		end
 		local title = value.title or (value.meta and value.meta.title) or value.id
 		local mark = value.status == "paused" and "^x7F7F7F" or "^7"
-		local queued = (not value.title and (not value.meta or not value.meta.title)) and " [очередь]" or ""
+		local queued = (not value.title and (not value.meta or not value.meta.title)) and (" [" .. T("queued") .. "]") or ""
 		return mark .. title .. queued
 	end
 	self.controls.guideList.OnSelect = function(_, _, value)
@@ -93,37 +118,52 @@ function GuidesTabClass:GuidesTab(build)
 		local listW = self.controls.guideList:GetSize()
 		return listW + 16
 	end
+	local function panelY()
+		return self:ContentTop()
+	end
 	local btnW, btnH, gap = 156, 20, 6
-	self.controls.open = new("ButtonControl"):ButtonControl({ "TOPLEFT", self, "TOPLEFT" }, { panelX, 72, btnW, btnH }, "Открыть гайд", function()
+	self.controls.open = new("ButtonControl"):ButtonControl({ "TOPLEFT", self, "TOPLEFT" }, { panelX, panelY, btnW, btnH }, "Open guide", function()
 		self:OpenSelected()
 	end)
+	self.controls.open.y = panelY
 	self.controls.importBuild = new("ButtonControl"):ButtonControl({ "TOPLEFT", self, "TOPLEFT" }, { function()
 		return panelX() + btnW + gap
-	end, 72, btnW, btnH }, "Импортировать билд", function()
+	end, panelY, btnW, btnH }, "Import build", function()
 		self:ImportSelectedBuild()
 	end)
-	self.controls.rename = new("ButtonControl"):ButtonControl({ "TOPLEFT", self, "TOPLEFT" }, { panelX, 72 + btnH + gap, btnW, btnH }, "Переименовать", function()
+	self.controls.importBuild.y = panelY
+	self.controls.rename = new("ButtonControl"):ButtonControl({ "TOPLEFT", self, "TOPLEFT" }, { panelX, function()
+		return panelY() + btnH + gap
+	end, btnW, btnH }, "Rename", function()
 		self:OpenRenamePopup()
 	end)
 	self.controls.pause = new("ButtonControl"):ButtonControl({ "TOPLEFT", self, "TOPLEFT" }, { function()
 		return panelX() + btnW + gap
-	end, 72 + btnH + gap, btnW, btnH }, function()
+	end, function()
+		return panelY() + btnH + gap
+	end, btnW, btnH }, function()
 		if self.selected and self.selected.status == "paused" then
-			return "Продолжить"
+			return "Resume"
 		end
-		return "Пауза"
+		return "Pause"
 	end, function()
 		self:TogglePause()
 	end)
-	self.controls.delete = new("ButtonControl"):ButtonControl({ "TOPLEFT", self, "TOPLEFT" }, { panelX, 72 + (btnH + gap) * 2, btnW, btnH }, "Удалить", function()
+	self.controls.delete = new("ButtonControl"):ButtonControl({ "TOPLEFT", self, "TOPLEFT" }, { panelX, function()
+		return panelY() + (btnH + gap) * 2
+	end, btnW, btnH }, "Delete", function()
 		self:DeleteSelected()
 	end)
 	self.controls.export = new("ButtonControl"):ButtonControl({ "TOPLEFT", self, "TOPLEFT" }, { function()
 		return panelX() + btnW + gap
-	end, 72 + (btnH + gap) * 2, btnW, btnH }, "Экспорт", function()
+	end, function()
+		return panelY() + (btnH + gap) * 2
+	end, btnW, btnH }, "Export", function()
 		self:OpenPackPopup(true)
 	end)
-	self.controls.importPack = new("ButtonControl"):ButtonControl({ "TOPLEFT", self, "TOPLEFT" }, { panelX, 72 + (btnH + gap) * 3, btnW, btnH }, "Импорт", function()
+	self.controls.importPack = new("ButtonControl"):ButtonControl({ "TOPLEFT", self, "TOPLEFT" }, { panelX, function()
+		return panelY() + (btnH + gap) * 3
+	end, btnW, btnH }, "Import", function()
 		self:OpenPackPopup(false)
 	end)
 	self.controls.open.enabled = function() return self.selected ~= nil end
@@ -142,6 +182,14 @@ function GuidesTabClass:GuidesTab(build)
 
 	self:RefreshList()
 	return self
+end
+
+function GuidesTabClass:ToolbarBottom()
+	return (self.width or 0) < 940 and 52 or 28
+end
+
+function GuidesTabClass:ContentTop()
+	return self:ToolbarBottom() + 40
 end
 
 function GuidesTabClass:RefreshList()
@@ -184,7 +232,7 @@ function GuidesTabClass:UpdateChangedBanner()
 		end
 	end
 	if newest then
-		self.changedText = "^xE0C070Что изменилось^7  " .. tostring(newest.updated or "") .. "  —  " .. tostring(newest.what_changed)
+		self.changedText = "^xE0C070" .. T("What changed") .. "^7  " .. tostring(newest.updated or "") .. "  —  " .. tostring(newest.what_changed)
 	else
 		self.changedText = ""
 	end
@@ -209,10 +257,18 @@ local function clipToWidth(text, size, maxWidth)
 	return text:sub(1, lo) .. ellipsis
 end
 
+local function drawUserText(x, y, align, size, font, text)
+	if L10n and L10n.WithoutTranslation then
+		L10n.WithoutTranslation(DrawString, x, y, align, size, font, text)
+	else
+		DrawString(x, y, align, size, font, text)
+	end
+end
+
 function GuidesTabClass:DrawDetailCard()
 	local listW = self.controls.guideList:GetSize()
 	local x = (self.x or 0) + listW + 16
-	local y = (self.y or 0) + 72 + 20 * 4 + 6 * 4 + 10
+	local y = (self.y or 0) + self:ContentTop() + 20 * 4 + 6 * 4 + 10
 	local w = math.max(180, (self.x or 0) + self.width - x - 16)
 	local h = math.max(120, (self.y or 0) + self.height - y - 48 - self:ProgressReserve())
 	SetDrawColor(0.55, 0.55, 0.55)
@@ -225,19 +281,19 @@ function GuidesTabClass:DrawDetailCard()
 	local textW = w - pad * 2
 	if not item then
 		SetDrawColor(0.6, 0.6, 0.6)
-		DrawString(x + pad, y + pad, "LEFT", 14, "VAR", "Нет гайдов для этого сайта")
+		DrawString(x + pad, y + pad, "LEFT", 14, "VAR", "No guides for this site")
 		return
 	end
 	local meta = item.meta or { }
 	local title = item.title or meta.title or item.id
 	SetDrawColor(1, 1, 1)
-	DrawString(x + pad, y + pad, "LEFT", 18, "VAR", clipToWidth(title, 18, textW))
+	drawUserText(x + pad, y + pad, "LEFT", 18, "VAR", clipToWidth(title, 18, textW))
 
 	local rows = {
-		{ "Источник", tostring(item.source or meta.source or "") },
-		{ "Статус", item.status == "paused" and "пауза" or "активен" },
-		{ "Дата", tostring(meta.updated or item.updated or "нет") },
-		{ "Изменения", tostring(meta.what_changed or "нет") },
+		{ T("Source"), tostring(item.source or meta.source or "") },
+		{ T("Status"), item.status == "paused" and T("paused") or T("active") },
+		{ T("Date"), tostring(meta.updated or item.updated or T("none")) },
+		{ T("Changes"), tostring(meta.what_changed or T("none")) },
 	}
 	local rowY = y + pad + 26
 	for _, row in ipairs(rows) do
@@ -246,7 +302,7 @@ function GuidesTabClass:DrawDetailCard()
 		SetDrawColor(1, 1, 1)
 		local labelW = 92
 		local value = row[2]
-		if row[1] == "Источник" then
+		if row[1] == T("Source") then
 			local wrapped = main:WrapString(value, 14, textW - labelW)
 			for i, line in ipairs(wrapped) do
 				if i > 3 then
@@ -258,7 +314,7 @@ function GuidesTabClass:DrawDetailCard()
 				elseif i == #wrapped then
 					shown = clipToWidth(line, 14, textW - labelW)
 				end
-				DrawString(x + pad + labelW, rowY, "LEFT", 14, "VAR", shown)
+				drawUserText(x + pad + labelW, rowY, "LEFT", 14, "VAR", shown)
 				rowY = rowY + 16
 			end
 			if #wrapped == 0 then
@@ -267,7 +323,7 @@ function GuidesTabClass:DrawDetailCard()
 				rowY = rowY + 4
 			end
 		else
-			DrawString(x + pad + labelW, rowY, "LEFT", 14, "VAR", clipToWidth(value, 14, textW - labelW))
+			drawUserText(x + pad + labelW, rowY, "LEFT", 14, "VAR", clipToWidth(value, 14, textW - labelW))
 			rowY = rowY + 20
 		end
 	end
@@ -279,27 +335,27 @@ function GuidesTabClass:OpenRenamePopup()
 	end
 	local current = self.selected.title or (self.selected.meta and self.selected.meta.title) or self.selected.id
 	local controls = { }
-	controls.label = new("LabelControl"):LabelControl(nil, { 0, 20, 0, 16 }, "^7Новое название:")
+	controls.label = new("LabelControl"):LabelControl(nil, { 0, 20, 0, 16 }, "^7New title:")
 	controls.name = new("EditControl"):EditControl(nil, { 0, 40, 320, 20 }, current, nil, nil, nil, nil)
-	controls.ok = new("ButtonControl"):ButtonControl(nil, { -50, 74, 80, 20 }, "Сохранить", function()
+	controls.ok = new("ButtonControl"):ButtonControl(nil, { -50, 74, 80, 20 }, "Save", function()
 		local title = trim(controls.name.buf)
 		main:ClosePopup()
 		if title == "" then
-			self.progress = "Укажите название гайда"
+			self.progress = T("Enter a guide title")
 			return
 		end
 		local ok, err = GuideSync.RenameGuide(self.selected.id, title)
 		if not ok then
-			self.progress = err or "Не удалось переименовать гайд"
+			self.progress = T(err or "Could not rename the guide")
 			return
 		end
-		self.progress = "Название сохранено"
+		self.progress = T("Title saved")
 		self:RefreshList()
 	end)
-	controls.cancel = new("ButtonControl"):ButtonControl(nil, { 50, 74, 80, 20 }, "Отмена", function()
+	controls.cancel = new("ButtonControl"):ButtonControl(nil, { 50, 74, 80, 20 }, "Cancel", function()
 		main:ClosePopup()
 	end)
-	main:OpenPopup(360, 110, "Переименовать гайд", controls, "ok", "name", "cancel")
+	main:OpenPopup(360, 110, "Rename guide", controls, "ok", "name", "cancel")
 end
 
 function GuidesTabClass:ProgressReserve()
@@ -318,7 +374,7 @@ function GuidesTabClass:UpdateProgressFromFile()
 	local percent, message = GuideSync.ParseProgress(text)
 	if percent then
 		self.progressPercent = math.max(0, math.min(100, percent))
-		self.progressMessage = message or ""
+		self.progressMessage = T(GuideSync.TranslateProgress(message or ""))
 		if self.progressMessage ~= "" then
 			self.progress = string.format("%d%% · %s", self.progressPercent, self.progressMessage)
 		else
@@ -328,7 +384,7 @@ function GuidesTabClass:UpdateProgressFromFile()
 	end
 	local line = trim(text)
 	if line ~= "" and not line:match("^%{") then
-		self.progress = line
+		self.progress = T(GuideSync.TranslateProgress(line))
 	end
 end
 
@@ -339,6 +395,7 @@ function GuidesTabClass:SetBusy(busy, text)
 		self.progressPercent = 0
 		self.progressMessage = text or ""
 		self.progressHoldUntil = nil
+		self.lastProgressPoll = 0
 	end
 	self.controls.refresh.enabled = not busy
 	self.controls.add.enabled = not busy
@@ -347,7 +404,7 @@ end
 function GuidesTabClass:FinishBusy(ok, text)
 	if ok then
 		self.progressPercent = 100
-		self.progressMessage = text or "Готово"
+		self.progressMessage = text or T("Done")
 		self.progressHoldUntil = GetTime() + 1600
 		self.progress = string.format("100%% · %s", self.progressMessage)
 	else
@@ -362,9 +419,9 @@ function GuidesTabClass:RunCli(args, doneText)
 	if self.busy then
 		return
 	end
-	self:SetBusy(true, "Запуск guide_sync...")
+	self:SetBusy(true, T("Starting guide_sync..."))
 	GuideSync.RunBackground(args, function(ok, log)
-		self:FinishBusy(ok, ok and (doneText or "Готово") or ("Ошибка: " .. tostring(log or "")))
+		self:FinishBusy(ok, ok and (doneText or T("Done")) or (T("Error:") .. " " .. tostring(log or "")))
 		self:RefreshList()
 	end)
 end
@@ -375,9 +432,9 @@ end
 
 function GuidesTabClass:RunUpdate()
 	if self:EnglishUi() then
-		self:RunCli({ "--no-translate", "sync" }, "Обновление завершено")
+		self:RunCli({ "--no-translate", "sync" }, T("Update finished"))
 	else
-		self:RunCli({ "sync" }, "Обновление завершено")
+		self:RunCli({ "sync" }, T("Update finished"))
 	end
 end
 
@@ -389,13 +446,13 @@ function GuidesTabClass:OpenSelected()
 	local path = GuideSync.GuideDir(self.selected.id) .. name
 	local file = io.open(path, "rb")
 	if not file then
-		self.progress = "Гайд ещё не скачан — нажмите «Обновить»"
+		self.progress = T("Guide is not downloaded yet — click Update")
 		return
 	end
 	file:close()
 	local ok, err = GuideSync.OpenGuideHtml(path)
 	if not ok then
-		self.progress = err or "Не удалось открыть гайд"
+		self.progress = T(err or "Could not open the guide")
 	end
 end
 
@@ -455,7 +512,7 @@ function GuidesTabClass:ImportSelectedBuild()
 		OpenURL(plannerUrl)
 		return
 	end
-	self.progress = "В meta.json нет ссылки или кода билда"
+	self.progress = T("meta.json has no build link or code")
 end
 
 function GuidesTabClass:TogglePause()
@@ -465,10 +522,10 @@ function GuidesTabClass:TogglePause()
 	local paused = self.selected.status ~= "paused"
 	local ok, err = GuideSync.SetGuidePaused(self.selected.id, paused)
 	if not ok then
-		self.progress = err or "Не удалось обновить статус"
+		self.progress = T(err or "Could not update status")
 		return
 	end
-	self.progress = "Статус обновлён"
+	self.progress = T("Status updated")
 	self:RefreshList()
 end
 
@@ -477,13 +534,14 @@ function GuidesTabClass:DeleteSelected()
 		return
 	end
 	local id = self.selected.id
-	main:OpenConfirmPopup("Удалить гайд", "Удалить гайд " .. id .. "?", "Удалить", function()
+	local name = self.selected.title or (self.selected.meta and self.selected.meta.title) or id
+	main:OpenConfirmPopup("Delete guide", T("Delete guide") .. " " .. name .. "?", "Delete", function()
 		local ok, err = GuideSync.RemoveGuide(id)
 		if ok then
 			self.selected = nil
-			self.progress = "Гайд удалён"
+			self.progress = T("Guide deleted")
 		else
-			self.progress = err or "Не удалось удалить гайд"
+			self.progress = T(err or "Could not delete the guide")
 		end
 		self:RefreshList()
 	end)
@@ -494,52 +552,52 @@ function GuidesTabClass:OpenPackPopup(isExport)
 		return
 	end
 	local controls = { }
-	controls.label = new("LabelControl"):LabelControl(nil, { 0, 20, 0, 16 }, isExport and "^7Путь к файлу экспорта (.json или .zip):" or "^7Путь к файлу импорта (.json или .zip):")
+	controls.label = new("LabelControl"):LabelControl(nil, { 0, 20, 0, 16 }, isExport and "^7Export file path (.json or .zip):" or "^7Import file path (.json or .zip):")
 	controls.path = new("EditControl"):EditControl(nil, { 0, 42, 420, 20 }, GuideSync.UserDataDir() .. "/" .. self.selected.id .. ".json", nil, nil, nil, nil)
-	controls.ok = new("ButtonControl"):ButtonControl(nil, { -70, 74, 80, 20 }, isExport and "Экспорт" or "Импорт", function()
+	controls.ok = new("ButtonControl"):ButtonControl(nil, { -70, 74, 80, 20 }, isExport and "Export" or "Import", function()
 		local path = trim(controls.path.buf)
 		main:ClosePopup()
 		if path == "" then
 			return
 		end
 		if isExport then
-			self:RunCli({ "export", "--id", self.selected.id, "--out", path }, "Экспорт завершён")
+			self:RunCli({ "export", "--id", self.selected.id, "--out", path }, T("Export finished"))
 		else
-			self:RunCli({ "import", "--id", self.selected.id, "--src", path }, "Импорт завершён")
+			self:RunCli({ "import", "--id", self.selected.id, "--src", path }, T("Import finished"))
 		end
 	end)
-	controls.cancel = new("ButtonControl"):ButtonControl(nil, { 70, 74, 80, 20 }, "Отмена", function()
+	controls.cancel = new("ButtonControl"):ButtonControl(nil, { 70, 74, 80, 20 }, "Cancel", function()
 		main:ClosePopup()
 	end)
-	main:OpenPopup(460, 110, isExport and "Экспорт перевода" or "Импорт перевода", controls, "ok", "path", "cancel")
+	main:OpenPopup(460, 110, isExport and "Export translation" or "Import translation", controls, "ok", "path", "cancel")
 end
 
 function GuidesTabClass:OpenAddPopup()
 	local controls = { }
-	controls.urlLabel = new("LabelControl"):LabelControl(nil, { 0, 18, 0, 16 }, "^7URL гайда:")
+	controls.urlLabel = new("LabelControl"):LabelControl(nil, { 0, 18, 0, 16 }, "^7Guide URL:")
 	controls.url = new("EditControl"):EditControl(nil, { 0, 36, 460, 20 }, "", nil, nil, nil, nil)
-	controls.fileLabel = new("LabelControl"):LabelControl(nil, { 0, 62, 0, 16 }, "^7Локальный файл .html / .mhtml:")
+	controls.fileLabel = new("LabelControl"):LabelControl(nil, { 0, 62, 0, 16 }, "^7Local .html / .mhtml file:")
 	controls.file = new("EditControl"):EditControl(nil, { -44, 80, 372, 20 }, "", nil, nil, nil, nil)
-	controls.browse = new("ButtonControl"):ButtonControl(nil, { 196, 80, 84, 20 }, "Обзор...", function()
+	controls.browse = new("ButtonControl"):ButtonControl(nil, { 196, 80, 84, 20 }, "Browse...", function()
 		local path, err = GuideSync.BrowseGuideFile()
 		if path then
 			controls.file:SetText(path, true)
 		elseif err then
-			self.progress = err
+			self.progress = T(err)
 		end
 	end)
-	controls.textLabel = new("LabelControl"):LabelControl(nil, { 0, 106, 0, 16 }, "^7Или вставьте текст:")
+	controls.textLabel = new("LabelControl"):LabelControl(nil, { 0, 106, 0, 16 }, "^7Or paste text:")
 	controls.text = new("EditControl"):EditControl(nil, { 0, 124, 460, 80 }, "", nil, "^%C\t\n", nil, nil, nil, true)
-	controls.now = new("ButtonControl"):ButtonControl(nil, { -90, 220, 140, 20 }, "Перевести сейчас", function()
+	controls.now = new("ButtonControl"):ButtonControl(nil, { -90, 220, 140, 20 }, "Translate now", function()
 		self:SubmitAdd(controls, true)
 	end)
-	controls.queue = new("ButtonControl"):ButtonControl(nil, { 70, 220, 120, 20 }, "В очередь", function()
+	controls.queue = new("ButtonControl"):ButtonControl(nil, { 70, 220, 120, 20 }, "Add to queue", function()
 		self:SubmitAdd(controls, false)
 	end)
-	controls.cancel = new("ButtonControl"):ButtonControl(nil, { 200, 220, 80, 20 }, "Отмена", function()
+	controls.cancel = new("ButtonControl"):ButtonControl(nil, { 200, 220, 80, 20 }, "Cancel", function()
 		main:ClosePopup()
 	end)
-	main:OpenPopup(500, 260, "Добавить гайд", controls, "now", "url", "cancel")
+	main:OpenPopup(500, 260, "Add guide", controls, "now", "url", "cancel")
 end
 
 function GuidesTabClass:SubmitAdd(controls, translateNow)
@@ -548,7 +606,7 @@ function GuidesTabClass:SubmitAdd(controls, translateNow)
 	local text = trim(controls.text.buf)
 	main:ClosePopup()
 	if url == "" and file == "" and text == "" then
-		self.progress = "Укажите URL, файл или текст"
+		self.progress = T("Enter a URL, file, or text")
 		return
 	end
 	local source = url ~= "" and url or (file ~= "" and file or "pasted-text")
@@ -556,6 +614,7 @@ function GuidesTabClass:SubmitAdd(controls, translateNow)
 	local id = GuideSync.MakeId(source)
 	local addArgs = { "add", "--id", id, "--site", site }
 	local pastedPath
+	local pastedTitle
 	if url ~= "" then
 		t_insert(addArgs, "--url")
 		t_insert(addArgs, url)
@@ -563,23 +622,26 @@ function GuidesTabClass:SubmitAdd(controls, translateNow)
 		t_insert(addArgs, "--file")
 		t_insert(addArgs, file)
 	else
-		pastedPath = GuideSync.PastePath()
+		pastedPath = GuideSync.PastePath(id)
+		pastedTitle = titleFromText(text, id)
 		GuideSync.WriteFile(pastedPath, text)
 		t_insert(addArgs, "--file")
 		t_insert(addArgs, pastedPath)
+		t_insert(addArgs, "--title")
+		t_insert(addArgs, pastedTitle)
 	end
 	if self.busy then
 		return
 	end
-	self:SetBusy(true, "Добавление гайда...")
+	self:SetBusy(true, T("Adding guide..."))
 	GuideSync.RunBackground(addArgs, function(ok, log)
 		if not ok then
-			self:FinishBusy(false, "Ошибка: " .. tostring(log or ""))
+			self:FinishBusy(false, T("Error:") .. " " .. tostring(log or ""))
 			self:RefreshList()
 			return
 		end
 		if not translateNow then
-			self:FinishBusy(true, "Гайд поставлен в очередь")
+			self:FinishBusy(true, T("Guide added to the queue"))
 			self.site = site
 			self:RefreshList()
 			return
@@ -596,7 +658,7 @@ function GuidesTabClass:SubmitAdd(controls, translateNow)
 			t_insert(syncArgs, pastedPath)
 		end
 		GuideSync.RunBackground(syncArgs, function(syncOk, syncLog)
-			self:FinishBusy(syncOk, syncOk and "Перевод завершён" or ("Ошибка: " .. tostring(syncLog or "")))
+			self:FinishBusy(syncOk, syncOk and T("Translation finished") or (T("Error:") .. " " .. tostring(syncLog or "")))
 			self.site = site
 			self:RefreshList()
 		end)
@@ -609,20 +671,20 @@ function GuidesTabClass:RefreshOllamaModels(controls)
 	end
 	self.ollamaFetchId = (self.ollamaFetchId or 0) + 1
 	local fetchId = self.ollamaFetchId
-	controls.status.label = "^7Загрузка моделей Ollama..."
+	controls.status.label = "^7Loading Ollama models..."
 	GuideSync.FetchOllamaModels(trim(controls.url.buf), function(ok, detail)
 		if fetchId ~= self.ollamaFetchId or not main.popups[1] then
 			return
 		end
 		if not ok then
-			controls.modelDrop:SetList({ trim(controls.model.buf) ~= "" and trim(controls.model.buf) or "Нет моделей" })
-			controls.status.label = "^1Ollama не отвечает: " .. tostring(detail or "")
+			controls.modelDrop:SetList({ trim(controls.model.buf) ~= "" and trim(controls.model.buf) or "No models" })
+			controls.status.label = "^1Ollama is not responding: " .. tostring(detail or "")
 			return
 		end
 		local names = detail or { }
 		if #names == 0 then
-			controls.modelDrop:SetList({ "Нет моделей" })
-			controls.status.label = "^7Ollama не вернула модели"
+			controls.modelDrop:SetList({ "No models" })
+			controls.status.label = "^7Ollama returned no models"
 			return
 		end
 		controls.modelDrop:SetList(names)
@@ -633,7 +695,7 @@ function GuidesTabClass:RefreshOllamaModels(controls)
 				break
 			end
 		end
-		controls.status.label = "^2Модели Ollama загружены"
+		controls.status.label = "^2Ollama models loaded"
 	end)
 end
 
@@ -645,31 +707,31 @@ function GuidesTabClass:OpenSettingsPopup()
 	controls.modelLabel = new("LabelControl"):LabelControl(nil, { 0, 62, 0, 16 }, "^7model:")
 	controls.model = new("EditControl"):EditControl(nil, { 0, 80, 420, 20 }, cfg.model, nil, nil, nil, nil)
 	controls.modelDrop = new("DropDownControl"):DropDownControl(nil, { -44, 106, 328, 20 }, { cfg.model }, function(_, value)
-		if type(value) == "string" and value ~= "" and value ~= "Нет моделей" then
+		if type(value) == "string" and value ~= "" and value ~= "No models" then
 			controls.model:SetText(value, true)
 		end
 	end)
-	controls.modelRefresh = new("ButtonControl"):ButtonControl(nil, { 196, 106, 84, 20 }, "Обновить", function()
+	controls.modelRefresh = new("ButtonControl"):ButtonControl(nil, { 196, 106, 84, 20 }, "Update", function()
 		self:RefreshOllamaModels(controls)
 	end)
 	controls.keyLabel = new("LabelControl"):LabelControl(nil, { 0, 132, 0, 16 }, "^7api_key:")
 	controls.key = new("EditControl"):EditControl(nil, { 0, 150, 420, 20 }, cfg.api_key, nil, nil, nil, nil)
 	controls.status = new("LabelControl"):LabelControl(nil, { 0, 176, 0, 16 }, "")
-	controls.check = new("ButtonControl"):ButtonControl(nil, { -110, 202, 150, 20 }, "Проверить Ollama", function()
-		controls.status.label = "^7Проверка Ollama..."
+	controls.check = new("ButtonControl"):ButtonControl(nil, { -110, 202, 150, 20 }, "Test Ollama", function()
+		controls.status.label = "^7Checking Ollama..."
 		GuideSync.CheckOllama(function(ok, detail)
 			if ok then
-				controls.status.label = "^2Ollama доступна"
+				controls.status.label = "^2Ollama is available"
 			else
-				controls.status.label = "^1Ollama не отвечает: " .. tostring(detail or "")
+				controls.status.label = "^1Ollama is not responding: " .. tostring(detail or "")
 			end
-		end)
+		end, trim(controls.url.buf))
 	end)
-	controls.install = new("ButtonControl"):ButtonControl(nil, { 60, 202, 150, 20 }, "Установить Ollama", function()
+	controls.install = new("ButtonControl"):ButtonControl(nil, { 60, 202, 150, 20 }, "Install Ollama", function()
 		GuideSync.OpenOllamaInstall()
-		controls.status.label = "^7Открыта страница загрузки Ollama"
+		controls.status.label = "^7Opened the Ollama download page"
 	end)
-	controls.save = new("ButtonControl"):ButtonControl(nil, { -50, 234, 80, 20 }, "Сохранить", function()
+	controls.save = new("ButtonControl"):ButtonControl(nil, { -50, 234, 80, 20 }, "Save", function()
 		GuideSync.SaveConfig({
 			base_url = trim(controls.url.buf),
 			model = trim(controls.model.buf),
@@ -677,13 +739,13 @@ function GuidesTabClass:OpenSettingsPopup()
 		})
 		self.ollamaFetchId = (self.ollamaFetchId or 0) + 1
 		main:ClosePopup()
-		self.progress = "Настройки перевода сохранены"
+		self.progress = T("Translation settings saved")
 	end)
-	controls.cancel = new("ButtonControl"):ButtonControl(nil, { 50, 234, 80, 20 }, "Отмена", function()
+	controls.cancel = new("ButtonControl"):ButtonControl(nil, { 50, 234, 80, 20 }, "Cancel", function()
 		self.ollamaFetchId = (self.ollamaFetchId or 0) + 1
 		main:ClosePopup()
 	end)
-	main:OpenPopup(460, 272, "Настройки перевода", controls, "save", "url", "cancel")
+	main:OpenPopup(460, 272, "Translation settings", controls, "save", "url", "cancel")
 	self:RefreshOllamaModels(controls)
 end
 
@@ -707,14 +769,35 @@ function GuidesTabClass:DrawProgressBar()
 	end
 end
 
+function GuidesTabClass:LayoutToolbar()
+	-- Window width 1100 leaves the Guides pane under 940px, so wrap Update/settings.
+	if (self.width or 0) < 940 then
+		self.controls.refresh:SetAnchor("TOPLEFT", self, "TOPLEFT")
+		self.controls.refresh.x = 8
+		self.controls.refresh.y = 32
+	else
+		self.controls.refresh:SetAnchor("LEFT", self.controls.add, "RIGHT")
+		self.controls.refresh.x = 4
+		self.controls.refresh.y = 0
+	end
+	self.controls.settings:SetAnchor("LEFT", self.controls.refresh, "RIGHT")
+	self.controls.settings.x = 4
+	self.controls.settings.y = 0
+end
+
 function GuidesTabClass:Draw(viewPort, inputEvents)
 	self.x = viewPort.x
 	self.y = viewPort.y
 	self.width = viewPort.width
 	self.height = viewPort.height
+	self:LayoutToolbar()
 
 	if self.busy then
-		self:UpdateProgressFromFile()
+		local now = GetTime()
+		if now - (self.lastProgressPoll or 0) >= 250 then
+			self.lastProgressPoll = now
+			self:UpdateProgressFromFile()
+		end
 	elseif self.progressHoldUntil and GetTime() >= self.progressHoldUntil then
 		self.progressHoldUntil = nil
 		self.progressPercent = nil

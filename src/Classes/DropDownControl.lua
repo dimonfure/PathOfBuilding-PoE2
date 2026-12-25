@@ -334,7 +334,12 @@ function DropDownClass:Draw(viewPort, noTooltip)
 		end
 	end
 	SetViewport(x + 2, y + 2, width - height, lineHeight)
-	DrawString(0, 0, "LEFT", lineHeight, "VAR", selLabel or "")
+	local skipTranslate = self.userText and selLabel and not tostring(selLabel):match("^%^7%^7") and selLabel ~= "No Loadouts"
+	if skipTranslate and L10n and L10n.WithoutTranslation and not self:IsSearchActive() then
+		L10n.WithoutTranslation(DrawString, 0, 0, "LEFT", lineHeight, "VAR", selLabel or "")
+	else
+		DrawString(0, 0, "LEFT", lineHeight, "VAR", selLabel or "")
+	end
 	if selStrikethrough then
 		drawStrikethrough(selLabel, 0, lineHeight)
 		local textColor = enabled and 1 or 0.66
@@ -399,7 +404,12 @@ function DropDownClass:Draw(viewPort, noTooltip)
 				else 
 					label = listVal
 				end
-				DrawString(0, y, "LEFT", lineHeight, "VAR", label)
+				local skipTranslate = self.userText and label and not tostring(label):match("^%^7%^7") and label ~= "No Loadouts"
+				if skipTranslate and L10n and L10n.WithoutTranslation then
+					L10n.WithoutTranslation(DrawString, 0, y, "LEFT", lineHeight, "VAR", label)
+				else
+					DrawString(0, y, "LEFT", lineHeight, "VAR", label)
+				end
 				if type(listVal) == "table" and listVal.strikethrough then
 					drawStrikethrough(label, y, lineHeight)
 					if index == self.hoverSel or index == self.selIndex then

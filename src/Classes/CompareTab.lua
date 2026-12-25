@@ -609,7 +609,7 @@ function CompareTabClass:InitControls()
 	end)
 	self.controls.primCalcsStatSet.shown = false
 
-	self.controls.primCalcsMode = new("DropDownControl"):DropDownControl(nil, { 0, 0, 120, 18 }, calcsBuffModeDropList, function(index, value)
+	self.controls.primCalcsMode = new("DropDownControl"):DropDownControl(nil, { 0, 0, 150, 18 }, calcsBuffModeDropList, function(index, value)
 		self.primaryBuild.calcsTab.input.misc_buffMode = value.buffMode
 		self.primaryBuild.buildFlag = true
 	end)

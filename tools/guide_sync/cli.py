@@ -122,6 +122,8 @@ def cmd_add(args: argparse.Namespace) -> int:
     }
     if args.file:
         _maybe_store_text_source(root, guide, args.file)
+    if args.title:
+        guide["title"] = args.title
     guides.append(guide)
     save_guides(path, guides)
     _print_result({"ok": True, "added": args.id, "source": guide.get("source")})
@@ -231,6 +233,7 @@ def build_parser() -> argparse.ArgumentParser:
     add.add_argument("--site", choices=SITES)
     add.add_argument("--url")
     add.add_argument("--file")
+    add.add_argument("--title")
     add.add_argument("--status", choices=STATUSES, default="active")
     add.set_defaults(func=cmd_add)
 
@@ -274,11 +277,25 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _argv_from_args_file(argv: list[str]) -> list[str]:
+    if "--args-file" not in argv:
+        return argv
+    index = argv.index("--args-file")
+    if index + 1 >= len(argv):
+        raise SourceError("--args-file requires a path")
+    path = Path(argv[index + 1])
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(payload, list) or not all(isinstance(item, str) for item in payload):
+        raise SourceError("--args-file must contain a JSON array of strings")
+    return payload
+
+
 def main(argv: list[str] | None = None) -> int:
     _force_utf8()
     parser = build_parser()
     try:
-        args = parser.parse_args(argv)
+        raw = list(sys.argv[1:] if argv is None else argv)
+        args = parser.parse_args(_argv_from_args_file(raw))
         if args.data_dir:
             set_data_dir(args.data_dir)
             if args.command != "browse":

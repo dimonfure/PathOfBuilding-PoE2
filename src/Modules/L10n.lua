@@ -148,11 +148,19 @@ end
 -- Runs func with translation disabled, used for controls that display user-entered text
 function L10n.WithoutTranslation(func, ...)
 	L10n.suspend = L10n.suspend + 1
-	local function finish(...)
-		L10n.suspend = L10n.suspend - 1
-		return ...
+	local results = { pcall(func, ...) }
+	L10n.suspend = L10n.suspend - 1
+	if not results[1] then
+		error(results[2], 0)
 	end
-	return finish(func(...))
+	return unpack(results, 2, #results)
+end
+
+function L10n.Ui(text)
+	if type(text) ~= "string" then
+		return text
+	end
+	return L10n.Translate(text)
 end
 
 -- =========
@@ -409,14 +417,18 @@ local function translateCore(dict, core)
 		return baseVarOut
 	end
 	-- Magic item names: "<Prefix> <BaseName> of <Suffix>" / "<BaseName> of <Suffix>" / "<Prefix> <BaseName>"
-	local beforeOf, ofSuffix = core:match("^(.-)( of [A-Za-z].+)$")
-	local magicCandidate = beforeOf or core
-	if beforeOf and dict.exact[magicCandidate] then
-		return dict.exact[magicCandidate] .. ofSuffix
-	end
-	local mPrefix, mRest = magicCandidate:match("^(%u[%a'-]+ )(%u.+)$")
-	if mPrefix and dict.exact[mRest] then
-		return dict.exact[mRest] .. " (" .. mPrefix:sub(1, -2) .. (ofSuffix or "") .. ")"
+	-- Skip sentence-like strings so "All of these effects..." is not half-translated.
+	local looksLikeSentence = #core > 42 or s_find(core, "[%.%?%!]") or s_find(core, " can ") or s_find(core, " the ")
+	if not looksLikeSentence then
+		local beforeOf, ofSuffix = core:match("^(.-)( of [A-Za-z].+)$")
+		local magicCandidate = beforeOf or core
+		if beforeOf and dict.exact[magicCandidate] then
+			return dict.exact[magicCandidate] .. ofSuffix
+		end
+		local mPrefix, mRest = magicCandidate:match("^(%u[%a'-]+ )(%u.+)$")
+		if mPrefix and dict.exact[mRest] then
+			return dict.exact[mRest] .. " (" .. mPrefix:sub(1, -2) .. (ofSuffix or "") .. ")"
+		end
 	end
 	-- Check Lua pattern rules
 	for _, rule in ipairs(dict.patterns) do

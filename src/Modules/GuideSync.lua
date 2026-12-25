@@ -13,7 +13,7 @@ local SITES = {
 	{ id = "icy-veins", label = "Icy Veins" },
 	{ id = "poe-vault", label = "PoE Vault" },
 	{ id = "poe-forum", label = "PoE Forum" },
-	{ id = "other", label = "Другой" },
+	{ id = "other", label = "Other" },
 }
 
 GuideSync.sites = SITES
@@ -51,7 +51,12 @@ function GuideSync.WriteFile(path, data)
 	return true
 end
 
+local cachedRepoRoot
+
 function GuideSync.RepoRoot()
+	if cachedRepoRoot then
+		return cachedRepoRoot
+	end
 	local script = slash(GetScriptPath and GetScriptPath() or ".")
 	local candidates = {
 		script,
@@ -62,12 +67,15 @@ function GuideSync.RepoRoot()
 	for _, root in ipairs(candidates) do
 		if fileExists(root .. "/src/L10n/ru_exact.tsv") or fileExists(root .. "/L10n/ru_exact.tsv") then
 			if fileExists(root .. "/src/L10n/ru_exact.tsv") then
-				return root
+				cachedRepoRoot = root
+			else
+				cachedRepoRoot = slash(root .. "/..")
 			end
-			return slash(root .. "/..")
+			return cachedRepoRoot
 		end
 	end
-	return script:match("^(.*)/[^/]+$") or script
+	cachedRepoRoot = script:match("^(.*)/[^/]+$") or script
+	return cachedRepoRoot
 end
 
 function GuideSync.UserDataDir()
@@ -160,8 +168,14 @@ function GuideSync.ProgressPath()
 	return GuideSync.EnsureUserData() .. "/.progress.txt"
 end
 
-function GuideSync.PastePath()
-	return GuideSync.EnsureUserData() .. "/.paste.txt"
+function GuideSync.PastePath(guideId)
+	local safeId = tostring(guideId or "guide"):gsub("[^%w%-_]", "-")
+	if safeId == "" then
+		safeId = "guide"
+	end
+	-- Unique per guide. The ".paste.txt" suffix lets guide_sync treat the file as text
+	-- and copy it into <guide>/source.txt.
+	return GuideSync.EnsureUserData() .. "/.paste-" .. safeId .. ".paste.txt"
 end
 
 function GuideSync.LoadJson(path, default)
@@ -198,7 +212,7 @@ end
 function GuideSync.RenameGuide(guideId, newTitle)
 	newTitle = (newTitle or ""):gsub("^%s+", ""):gsub("%s+$", "")
 	if not guideId or newTitle == "" then
-		return false, "Укажите название гайда"
+		return false, "Enter a guide title"
 	end
 	local path = GuideSync.GuidesJsonPath()
 	local data = GuideSync.LoadJson(path, { guides = { } })
@@ -207,7 +221,7 @@ function GuideSync.RenameGuide(guideId, newTitle)
 		guides = data
 	end
 	if not guides then
-		return false, "Не удалось прочитать guides.json"
+		return false, "Could not read guides.json"
 	end
 	local found = false
 	for _, item in ipairs(guides) do
@@ -218,15 +232,15 @@ function GuideSync.RenameGuide(guideId, newTitle)
 		end
 	end
 	if not found then
-		return false, "Гайд не найден"
+		return false, "Guide not found"
 	end
 	if data.guides then
 		if not GuideSync.SaveJson(path, data) then
-			return false, "Не удалось сохранить guides.json"
+			return false, "Could not save guides.json"
 		end
 	else
 		if not GuideSync.SaveJson(path, { guides = guides }) then
-			return false, "Не удалось сохранить guides.json"
+			return false, "Could not save guides.json"
 		end
 	end
 	return true
@@ -241,7 +255,7 @@ local function loadGuidesDoc()
 		data = { guides = guides }
 	end
 	if not guides then
-		return nil, nil, "Не удалось прочитать guides.json"
+		return nil, nil, "Could not read guides.json"
 	end
 	data.guides = guides
 	return path, data
@@ -249,14 +263,14 @@ end
 
 local function saveGuidesDoc(path, data)
 	if not GuideSync.SaveJson(path, { guides = data.guides }) then
-		return false, "Не удалось сохранить guides.json"
+		return false, "Could not save guides.json"
 	end
 	return true
 end
 
 function GuideSync.SetGuidePaused(guideId, paused)
 	if not guideId then
-		return false, "Гайд не найден"
+		return false, "Guide not found"
 	end
 	local path, data, err = loadGuidesDoc()
 	if not path then
@@ -271,14 +285,49 @@ function GuideSync.SetGuidePaused(guideId, paused)
 		end
 	end
 	if not found then
-		return false, "Гайд не найден"
+		return false, "Guide not found"
 	end
 	return saveGuidesDoc(path, data)
 end
 
+local function removeTree(path)
+	path = slash(path or "")
+	if path == "" then
+		return
+	end
+	if NewFileSearch then
+		local dirs = NewFileSearch(path .. "/*", true)
+		while dirs do
+			local name = dirs:GetFileName()
+			if name ~= "." and name ~= ".." then
+				removeTree(path .. "/" .. name)
+			end
+			if not dirs:NextFile() then
+				break
+			end
+		end
+		local files = NewFileSearch(path .. "/*")
+		while files do
+			local name = files:GetFileName()
+			if name ~= "." and name ~= ".." then
+				os.remove(path .. "/" .. name)
+			end
+			if not files:NextFile() then
+				break
+			end
+		end
+	end
+	os.remove(path)
+	if package.config:sub(1, 1) == "\\" then
+		os.execute('rmdir /s /q "' .. path:gsub("/", "\\"):gsub('"', "") .. '"')
+	else
+		os.execute("rm -rf '" .. path:gsub("'", "'\\''") .. "'")
+	end
+end
+
 function GuideSync.RemoveGuide(guideId)
 	if not guideId then
-		return false, "Гайд не найден"
+		return false, "Guide not found"
 	end
 	local path, data, err = loadGuidesDoc()
 	if not path then
@@ -294,31 +343,26 @@ function GuideSync.RemoveGuide(guideId)
 		end
 	end
 	if not found then
-		return false, "Гайд не найден"
+		return false, "Guide not found"
 	end
 	data.guides = kept
 	local ok, saveErr = saveGuidesDoc(path, data)
 	if not ok then
 		return false, saveErr
 	end
-	local dir = GuideSync.GuideDir(guideId)
-	os.remove(dir .. "/guide.html")
-	os.remove(dir .. "/guide_en.html")
-	os.remove(dir .. "/meta.json")
-	os.remove(dir .. "/guide.html.bak")
-	os.remove(dir .. "/guide_en.html.bak")
-	os.remove(dir .. "/meta.json.bak")
+	removeTree(GuideSync.GuideDir(guideId))
+	os.remove(GuideSync.PastePath(guideId))
 	return true
 end
 
 function GuideSync.BrowseGuideFile()
 	local cli = GuideSync.FindCli()
 	if not cli then
-		return nil, "Не найден tools/guide_sync или guide_sync.exe"
+		return nil, "Could not find tools/guide_sync or guide_sync.exe"
 	end
-	local pipe = io.popen(cli .. " browse", "r")
+	local pipe = io.popen(GuideSync.ShellCommand(cli .. " browse"), "r")
 	if not pipe then
-		return nil, "Не удалось открыть диалог выбора файла"
+		return nil, "Could not open the file picker"
 	end
 	local chosen = pipe:read("*a") or ""
 	pipe:close()
@@ -395,10 +439,49 @@ end
 
 local function quote(arg)
 	arg = tostring(arg or "")
-	if arg:find('[ \t"]') then
-		return '"' .. arg:gsub('"', '\\"') .. '"'
+	if package.config:sub(1, 1) == "\\" then
+		-- Always quote. cmd.exe still expands %VAR% inside quotes, so double them.
+		arg = arg:gsub("%%", "%%%%"):gsub('"', '""')
+		return '"' .. arg .. '"'
 	end
-	return arg
+	return "'" .. arg:gsub("'", "'\\''") .. "'"
+end
+
+local ffiOk, ffi = pcall(require, "ffi")
+local acpReady = false
+
+local function toAnsi(text)
+	if package.config:sub(1, 1) ~= "\\" or type(text) ~= "string" or text == "" then
+		return text
+	end
+	if not ffiOk then
+		return text
+	end
+	if not acpReady then
+		pcall(ffi.cdef, [[
+			int MultiByteToWideChar(unsigned int CodePage, unsigned long dwFlags, const char *lpMultiByteStr, int cbMultiByte, wchar_t *lpWideCharStr, int cchWideChar);
+			int WideCharToMultiByte(unsigned int CodePage, unsigned long dwFlags, const wchar_t *lpWideCharStr, int cchWideChar, char *lpMultiByteStr, int cbMultiByte, const char *lpDefaultChar, int *lpUsedDefaultChar);
+		]])
+		acpReady = true
+	end
+	local CP_UTF8, CP_ACP = 65001, 0
+	local wlen = ffi.C.MultiByteToWideChar(CP_UTF8, 0, text, #text, nil, 0)
+	if wlen <= 0 then
+		return text
+	end
+	local wide = ffi.new("wchar_t[?]", wlen + 1)
+	ffi.C.MultiByteToWideChar(CP_UTF8, 0, text, #text, wide, wlen)
+	local alen = ffi.C.WideCharToMultiByte(CP_ACP, 0, wide, wlen, nil, 0, nil, nil)
+	if alen <= 0 then
+		return text
+	end
+	local ansi = ffi.new("char[?]", alen + 1)
+	ffi.C.WideCharToMultiByte(CP_ACP, 0, wide, wlen, ansi, alen, nil, nil)
+	return ffi.string(ansi, alen)
+end
+
+function GuideSync.ShellCommand(cmd)
+	return toAnsi(cmd)
 end
 
 function GuideSync.FindCli()
@@ -428,22 +511,27 @@ end
 function GuideSync.BuildCommand(args)
 	local cli = GuideSync.FindCli()
 	if not cli then
-		return nil, "Не найден tools/guide_sync или guide_sync.exe"
+		return nil, "Could not find tools/guide_sync or guide_sync.exe"
 	end
 	local root = GuideSync.RepoRoot()
 	local dataDir = GuideSync.EnsureUserData()
-	local parts = { cli, "--root", quote(root), "--data-dir", quote(dataDir) }
+	local argv = { "--root", root, "--data-dir", dataDir }
 	for _, arg in ipairs(args) do
-		parts[#parts + 1] = quote(arg)
+		argv[#argv + 1] = tostring(arg)
 	end
-	return table.concat(parts, " ")
+	local argsFile = dataDir .. "/.cli-args.json"
+	if not GuideSync.SaveJson(argsFile, argv) then
+		return nil, "Could not write guide_sync arguments"
+	end
+	-- User URLs and paths stay in a UTF-8 JSON file so cmd.exe cannot split on & | < >.
+	return cli .. " --args-file " .. quote(argsFile)
 end
 
 local EXIT_MARK = "__GUIDE_SYNC_EXIT:"
 
 function GuideSync.WrapCliCommand(cmd)
 	if package.config:sub(1, 1) == "\\" then
-		return 'cmd /C "' .. cmd .. ' 2>&1 & echo ' .. EXIT_MARK .. '%ERRORLEVEL%"'
+		return GuideSync.ShellCommand('cmd /C "' .. cmd .. ' 2>&1 & echo ' .. EXIT_MARK .. '%ERRORLEVEL%"')
 	end
 	return cmd .. ' 2>&1; printf "\\n' .. EXIT_MARK .. '%s\\n" $?'
 end
@@ -479,7 +567,7 @@ end
 function GuideSync.CheckCliResult(log, exitCode)
 	log = (log or ""):gsub("%s+$", "")
 	if log == "" then
-		return false, "guide_sync не вернул данные"
+		return false, "guide_sync returned no data"
 	end
 	local payload = lastJsonLine(log)
 	if not payload then
@@ -487,13 +575,13 @@ function GuideSync.CheckCliResult(log, exitCode)
 	end
 	local data = dkjson.decode(payload)
 	if type(data) ~= "table" then
-		return false, "Некорректный JSON от guide_sync"
+		return false, "Invalid JSON from guide_sync"
 	end
 	if data.ok == false or (exitCode and exitCode ~= 0) then
 		return false, cliErrorMessage(data, log)
 	end
 	if exitCode == nil then
-		return false, "Не удалось получить код завершения guide_sync"
+		return false, "Could not read the guide_sync exit code"
 	end
 	return true, log
 end
@@ -507,10 +595,10 @@ local RUNNER = [[
 			f:close()
 		end
 	end
-	writeProgress("Запуск...")
+	writeProgress("Starting...")
 	local pipe = io.popen(cmd, "r")
 	if not pipe then
-		writeProgress("Не удалось запустить guide_sync")
+		writeProgress("Could not start guide_sync")
 		return "", nil
 	end
 	local lines = { }
@@ -527,7 +615,7 @@ local RUNNER = [[
 	end
 	pipe:close()
 	local log = table.concat(lines, "\n")
-	writeProgress(lines[#lines] or "Готово")
+	writeProgress(lines[#lines] or "Done")
 	return log, exitCode
 ]]
 
@@ -540,13 +628,13 @@ function GuideSync.RunBackground(args, callback)
 		return nil, err
 	end
 	local progressFile = GuideSync.ProgressPath()
-	GuideSync.WriteFile(progressFile, "Запуск...\n")
+	GuideSync.WriteFile(progressFile, "Starting...\n")
 	local id = LaunchSubScript(RUNNER, "", "", GuideSync.WrapCliCommand(cmd), progressFile)
 	if not id then
 		if callback then
-			callback(false, "Не удалось запустить фоновый поток")
+			callback(false, "Could not start the background worker")
 		end
-		return nil, "Не удалось запустить фоновый поток"
+		return nil, "Could not start the background worker"
 	end
 	launch:RegisterSubScript(id, function(log, exitCode)
 		local ok, detail = GuideSync.CheckCliResult(log, exitCode)
@@ -573,9 +661,40 @@ function GuideSync.ParseProgress(text)
 	return percent, message
 end
 
+function GuideSync.TranslateProgress(message)
+	message = tostring(message or "")
+	if message == "" then
+		return message
+	end
+	local id = message:match("^check (.+)$")
+	if id then
+		return "Checking " .. id
+	end
+	id = message:match("^sync (.+): fetch$")
+	if id then
+		return "Fetching " .. id
+	end
+	local cur, total = message:match("^translate block (%d+)/(%d+)$")
+	if cur then
+		return "Translating block " .. cur .. "/" .. total
+	end
+	local mapped = {
+		["unchanged (ETag)"] = "Unchanged (ETag)",
+		["metadata compared"] = "Metadata compared",
+		["unchanged, skip translation"] = "Unchanged, skip translation",
+		["write english original"] = "Writing English original",
+		["done"] = "Done",
+		["split blocks"] = "Splitting blocks",
+		["write output"] = "Writing output",
+		["Starting..."] = "Starting...",
+		["Done"] = "Done",
+	}
+	return mapped[message] or message
+end
+
 function GuideSync.OpenGuideHtml(htmlPath)
 	if not fileExists(htmlPath) then
-		return false, "Гайд ещё не скачан — нажмите «Обновить»"
+		return false, "Guide is not downloaded yet — click Update"
 	end
 	local urlPath = slash(htmlPath)
 	if urlPath:match("^%a:/") then
@@ -656,7 +775,7 @@ function GuideSync.FetchOllamaModels(baseUrl, callback)
 	local id = LaunchSubScript(script, "", "", tagsUrl)
 	if not id then
 		if callback then
-			callback(false, "Не удалось запросить список моделей")
+			callback(false, "Could not request the model list")
 		end
 		return
 	end
@@ -670,7 +789,7 @@ function GuideSync.FetchOllamaModels(baseUrl, callback)
 		end
 		local data = dkjson.decode(detail or "")
 		if type(data) ~= "table" or type(data.models) ~= "table" then
-			callback(false, "Некорректный ответ Ollama")
+			callback(false, "Invalid Ollama response")
 			return
 		end
 		local names = { }
@@ -687,11 +806,13 @@ function GuideSync.FetchOllamaModels(baseUrl, callback)
 	end)
 end
 
-function GuideSync.CheckOllama(callback)
+function GuideSync.CheckOllama(callback, baseUrl)
+	local tagsUrl = GuideSync.OllamaTagsUrl(baseUrl or GuideSync.LoadConfig().base_url)
 	local script = [[
+		local url = ...
 		local curl = require("lcurl.safe")
 		local easy = curl.easy()
-		easy:setopt_url("http://127.0.0.1:11434/api/tags")
+		easy:setopt_url(url)
 		easy:setopt_timeout(3)
 		local body = { }
 		easy:setopt_writefunction(function(data)
@@ -709,10 +830,10 @@ function GuideSync.CheckOllama(callback)
 		end
 		return true, table.concat(body)
 	]]
-	local id = LaunchSubScript(script, "", "", "")
+	local id = LaunchSubScript(script, "", "", tagsUrl)
 	if not id then
 		if callback then
-			callback(false, "Не удалось проверить Ollama")
+			callback(false, "Could not check Ollama")
 		end
 		return
 	end

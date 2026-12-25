@@ -11,6 +11,7 @@ local BuildSetListClass = newClass("BuildSetListControl", "ListControl")
 
 function BuildSetListClass:BuildSetListControl(anchor, rect, buildMode)
 	self:ListControl(anchor, rect, 16, "VERTICAL", true, buildMode.loadoutsList)
+	self.userText = true
 	self.buildMode = buildMode
 	self.buildSetService = new("BuildSetService"):BuildSetService(buildMode)
 	self.controls.new = new("ButtonControl"):ButtonControl({ "BOTTOMLEFT", self, "TOP" }, { -190, -4, 60, 18 }, "New",

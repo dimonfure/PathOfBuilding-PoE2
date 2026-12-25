@@ -12,6 +12,7 @@ local PassiveSpecListClass = newClass("PassiveSpecListControl", "ListControl")
 
 function PassiveSpecListClass:PassiveSpecListControl(anchor, rect, treeTab)
 	self:ListControl(anchor, rect, 16, "VERTICAL", true, treeTab.specList)
+	self.userText = true
 	self.treeTab = treeTab
 	self.controls.copy = new("ButtonControl"):ButtonControl({ "BOTTOMLEFT", self, "TOP" }, { 2, -4, 60, 18 }, "Copy", function()
 		local newSpec = new("PassiveSpec"):PassiveSpec(treeTab.build, self.selValue.treeVersion)

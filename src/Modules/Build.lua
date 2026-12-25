@@ -145,7 +145,12 @@ function buildMode:Init(dbFileName, buildName, buildXML, convertBuild, importLin
 				- self.controls.pointDisplay:GetSize() - self.controls.levelScalingButton:GetSize() - self.controls.characterLevel:GetSize()
 				- self.controls.back:GetSize() - self.controls.save:GetSize() - self.controls.saveAs:GetSize()
 		end
-		local bnw = DrawStringWidth(16, "VAR", self.buildName)
+		local bnw
+		if L10n and L10n.WithoutTranslation then
+			bnw = L10n.WithoutTranslation(DrawStringWidth, 16, "VAR", self.buildName)
+		else
+			bnw = DrawStringWidth(16, "VAR", self.buildName)
+		end
 		self.strWidth = m_min(bnw, limit)
 		self.strLimited = bnw > limit
 		return self.strWidth + labelWidth + 12
@@ -161,7 +166,11 @@ function buildMode:Init(dbFileName, buildName, buildXML, convertBuild, importLin
 		SetDrawColor(1, 1, 1)
 		SetViewport(x, y + 2, self.strWidth + labelWidth + 8, 16)
 		DrawString(0, 0, "LEFT", 16, "VAR", "Current build:")
-		DrawString(labelWidth + 8, 0, "LEFT", 16, "VAR", self.buildName)
+		if L10n and L10n.WithoutTranslation then
+			L10n.WithoutTranslation(DrawString, labelWidth + 8, 0, "LEFT", 16, "VAR", self.buildName)
+		else
+			DrawString(labelWidth + 8, 0, "LEFT", 16, "VAR", self.buildName)
+		end
 		SetViewport()
 		if control:IsMouseInBounds() then
 			SetDrawLayer(nil, 10)
@@ -316,6 +325,15 @@ function buildMode:Init(dbFileName, buildName, buildXML, convertBuild, importLin
 
 		self.controls.buildLoadouts:SelByValue(value)
 	end)
+	self.controls.buildLoadouts.userText = true
+	self.controls.buildLoadouts.width = function()
+		-- Do not call this control's GetPos here: a LEFT anchor asks for width and would recurse.
+		local dropX = self.controls.ascendDrop:GetPos()
+		local dropW = self.controls.ascendDrop:GetSize()
+		local left = dropX + dropW + 8
+		local maxW = (main.screenW or 800) - 86 - left
+		return m_max(88, m_min(190, maxW))
+	end
 
 	if buildName == "~~temp~~" then
 		-- Remove temporary build file

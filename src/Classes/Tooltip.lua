@@ -169,30 +169,77 @@ function TooltipClass:CheckForUpdate(...)
 	end
 end
 
+local function keywordNeedles(word)
+	local needles = { word }
+	if L10n and L10n:IsActive() then
+		local translated = L10n.Translate(word)
+		if translated and translated ~= word then
+			needles[#needles + 1] = translated
+		end
+	end
+	return needles
+end
+
 -- Finds which keywords from self.keywords (displayed word -> keyword id) appear in a line.
 -- For one row of a wrapped line, pass the whole line and which part of it the row covers,
 -- so a keyword split over two rows is found on both
-function TooltipClass:FindKeywords(text, rowStart, rowLength)
+function TooltipClass:FindKeywords(text, rowStart, rowLength, originalText)
 	if not self.keywords then
 		return
 	end
 	local plain = StripEscapes(text)
+	local originalPlain = StripEscapes(originalText or text)
 	rowStart = rowStart or 1
 	local rowEnd = rowStart + (rowLength or #plain) - 1
 	local spans = { }
+	local seen = { }
+	local function addSpan(from, to, id)
+		from, to = m_max(from, rowStart), math.min(to, rowEnd)
+		if from <= to then
+			local key = from .. ":" .. to .. ":" .. id
+			if not seen[key] then
+				seen[key] = true
+				t_insert(spans, { prefix = plain:sub(rowStart, from - 1), text = plain:sub(from, to), id = id })
+			end
+		end
+	end
+	local function isWordBound(haystack, s, e)
+		local before = haystack:sub(s - 1, s - 1)
+		local after = haystack:sub(e + 1, e + 1)
+		local function isWordChar(ch)
+			if ch == "" then
+				return false
+			end
+			if ch:match("%w") then
+				return true
+			end
+			-- Cyrillic letters are multi-byte; treat any high byte as a word character.
+			return ch:byte() >= 128
+		end
+		return not isWordChar(before) and not isWordChar(after)
+	end
 	for word, id in pairs(self.keywords) do
 		local popup = data.keywordPopups[id]
 		if popup and popup.description ~= "" then
-			local s, e = plain:find(word, 1, true)
-			while s do
-				-- whole words only, so "Hit" doesn't match inside "White"
-				if not plain:sub(s - 1, s - 1):match("%w") and not plain:sub(e + 1, e + 1):match("%w") then
-					local from, to = m_max(s, rowStart), math.min(e, rowEnd)
-					if from <= to then
-						t_insert(spans, { prefix = plain:sub(rowStart, from - 1), text = plain:sub(from, to), id = id })
+			-- Prefer the English source line so translated tooltips still underline keywords.
+			if originalPlain:find(word, 1, true) then
+				for _, needle in ipairs(keywordNeedles(word)) do
+					local s, e = plain:find(needle, 1, true)
+					while s do
+						if isWordBound(plain, s, e) then
+							addSpan(s, e, id)
+						end
+						s, e = plain:find(needle, e + 1, true)
 					end
 				end
-				s, e = plain:find(word, e + 1, true)
+			else
+				local s, e = plain:find(word, 1, true)
+				while s do
+					if isWordBound(plain, s, e) then
+						addSpan(s, e, id)
+					end
+					s, e = plain:find(word, e + 1, true)
+				end
 			end
 		end
 	end
@@ -210,13 +257,21 @@ function TooltipClass:AddLine(size, text, font, background, modLine)
 		else
 			fontToUse = "VAR"
 		end
+		local originalText = text
 		local startsNewCompareBlock = text:find("Equipping", 1, true) or text:find("Removing", 1, true)
 		if L10n and L10n:IsActive() then
 			text = L10n.Translate(text)
 		end
 		local activeColour
 		local firstLine = true
+		local originalLines = { }
+		for originalLine in s_gmatch(originalText .. "\n", "([^\n]*)\n") do
+			originalLines[#originalLines + 1] = originalLine
+		end
+		local lineIndex = 0
 		for line in s_gmatch(text .. "\n", "([^\n]*)\n") do
+			lineIndex = lineIndex + 1
+			local keywordLine = originalLines[lineIndex] or line
 			if (firstLine and startsNewCompareBlock) or line:match("^.*(Equipping)") == "Equipping" or line:match("^.*(Removing)") == "Removing" then
 				t_insert(self.blocks, { height = size + 2})
 			else
@@ -236,11 +291,11 @@ function TooltipClass:AddLine(size, text, font, background, modLine)
 						end
 					end
 					if activeColour then wrappedLine = wrappedLine .. "^7" end
-					t_insert(self.lines, { size = size, text = wrappedLine, block = #self.blocks, font = fontToUse, center = self.center, background = background, modLine = modLine, keywords = self:FindKeywords(line, rowStart, rowLength) })
+					t_insert(self.lines, { size = size, text = wrappedLine, block = #self.blocks, font = fontToUse, center = self.center, background = background, modLine = modLine, keywords = self:FindKeywords(line, rowStart, rowLength, keywordLine) })
 					rowStart = rowStart + rowLength + 1
 				end
 			else
-				t_insert(self.lines, { size = size, text = line, block = #self.blocks, font = fontToUse, center = self.center, background = background, modLine = modLine, keywords = self:FindKeywords(line) })
+				t_insert(self.lines, { size = size, text = line, block = #self.blocks, font = fontToUse, center = self.center, background = background, modLine = modLine, keywords = self:FindKeywords(line, nil, nil, keywordLine) })
 			end
 		end
 	end

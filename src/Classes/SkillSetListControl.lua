@@ -17,6 +17,7 @@ local SkillSetListClass = newClass("SkillSetListControl", "ListControl")
 ---@param skillsTab SkillsTab
 function SkillSetListClass:SkillSetListControl(anchor, rect, skillsTab)
 	self:ListControl(anchor, rect, 16, "VERTICAL", true, skillsTab.skillSetOrderList)
+	self.userText = true
 	self.skillsTab = skillsTab
 	self.skillsSetService = new("SkillsSetService"):SkillsSetService(skillsTab)
 	self.controls.copy = new("ButtonControl"):ButtonControl({ "BOTTOMLEFT", self, "TOP" }, { 2, -4, 60, 18 }, "Copy", function()

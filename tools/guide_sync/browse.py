@@ -72,11 +72,18 @@ def _browse_win32() -> str | None:
         ofn.hwndOwner = hwnd
         ctypes.windll.user32.SetWindowPos(hwnd, -1, 0, 0, 0, 0, 0x0001 | 0x0002)  # topmost
     except Exception:
-        pass
+        hwnd = None
     try:
         ok = ctypes.windll.comdlg32.GetOpenFileNameW(ctypes.byref(ofn))
     except Exception:
-        return None
+        ok = False
+    finally:
+        if hwnd:
+            try:
+                # HWND_NOTOPMOST: do not leave the PoB window above every other window.
+                ctypes.windll.user32.SetWindowPos(hwnd, -2, 0, 0, 0, 0, 0x0001 | 0x0002)
+            except Exception:
+                pass
     if not ok:
         return ""
     return buf.value
@@ -94,12 +101,18 @@ def _browse_tk() -> str:
         root.attributes("-topmost", True)
     except Exception:
         pass
-    path = filedialog.askopenfilename(
-        title="Select a guide file",
-        filetypes=[
-            ("Guide files", FILTER_SPEC.replace(";", " ")),
-            ("All files", "*.*"),
-        ],
-    )
-    root.destroy()
+    try:
+        path = filedialog.askopenfilename(
+            title="Select a guide file",
+            filetypes=[
+                ("Guide files", FILTER_SPEC.replace(";", " ")),
+                ("All files", "*.*"),
+            ],
+        )
+    finally:
+        try:
+            root.attributes("-topmost", False)
+        except Exception:
+            pass
+        root.destroy()
     return path or ""

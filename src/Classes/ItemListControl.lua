@@ -24,7 +24,7 @@ function ItemListClass:ItemListControl(anchor, rect, itemsTab, forceTooltip)
 		self:UpdateList()
 	end)
 	self.controls.loadoutFilter.enableDroppedWidth = true
-	self.controls.sort = new("ButtonControl"):ButtonControl({ "LEFT", self.controls.loadoutFilter, "RIGHT" }, { 4, 0, 42, 18 }, "Sort", function()
+	self.controls.sort = new("ButtonControl"):ButtonControl({ "LEFT", self.controls.loadoutFilter, "RIGHT" }, { 4, 0, 52, 18 }, "Sort", function()
 		itemsTab:SortItemList()
 		self:UpdateList()
 	end)

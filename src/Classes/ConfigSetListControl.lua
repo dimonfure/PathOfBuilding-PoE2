@@ -8,6 +8,7 @@ local ConfigSetListClass = newClass("ConfigSetListControl", "ListControl")
 
 function ConfigSetListClass:ConfigSetListControl(anchor, rect, configTab)
 	self:ListControl(anchor, rect, 16, "VERTICAL", true, configTab.configSetOrderList)
+	self.userText = true
 	self.configTab = configTab
 	self.configSetService = new("ConfigSetService"):ConfigSetService(configTab)
 	self.controls.copy = new("ButtonControl"):ButtonControl({ "BOTTOMLEFT", self, "TOP" }, { 2, -4, 60, 18 }, "Copy", function()

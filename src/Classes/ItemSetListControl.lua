@@ -10,6 +10,7 @@ local ItemSetListClass = newClass("ItemSetListControl", "ListControl")
 
 function ItemSetListClass:ItemSetListControl(anchor, rect, itemsTab)
 	self:ListControl(anchor, rect, 16, "VERTICAL", true, itemsTab.itemSetOrderList)
+	self.userText = true
 	self.itemsTab = itemsTab
 	self.itemSetService = new("ItemSetService"):ItemSetService(itemsTab)
 	self.controls.copy = new("ButtonControl"):ButtonControl({ "BOTTOMLEFT", self, "TOP" }, { 2, -4, 60, 18 }, "Copy", function()

@@ -227,11 +227,23 @@ function ListClass:Draw(viewPort, noTooltip)
 			local text = self:GetRowValue(colIndex, index, value)
 			local icon = self.GetRowIcon and self:GetRowIcon(colIndex, index, value)
 			local textX = (icon or self.reserveIconSpace) and 18 or 0
-			local textWidth = DrawStringWidth(textHeight, colFont, text)
+			local userText = self.userText or (self.userTextColumns and self.userTextColumns[colIndex])
+			local function measure(str)
+				if userText and L10n and L10n.WithoutTranslation then
+					return L10n.WithoutTranslation(DrawStringWidth, textHeight, colFont, str)
+				end
+				return DrawStringWidth(textHeight, colFont, str)
+			end
+			local textWidth = measure(text)
 			if textWidth > colWidth - textX - 2 then
-				local clipIndex = DrawStringCursorIndex(textHeight, colFont, text, colWidth - textX - clipWidth - 2, 0)
+				local clipIndex
+				if userText and L10n and L10n.WithoutTranslation then
+					clipIndex = L10n.WithoutTranslation(DrawStringCursorIndex, textHeight, colFont, text, colWidth - textX - clipWidth - 2, 0)
+				else
+					clipIndex = DrawStringCursorIndex(textHeight, colFont, text, colWidth - textX - clipWidth - 2, 0)
+				end
 				text = text:sub(1, clipIndex - 1) .. "..."
-				textWidth = DrawStringWidth(textHeight, colFont, text)
+				textWidth = measure(text)
 			end
 			if not scrollBarV.dragging and (not self.selDragActive or (self.CanDragToValue and self:CanDragToValue(index, value, self.otherDragSource))) then
 				if relX >= colOffset and relX <  (self.scroll and width - 20 or width) and relY >= 0 and relY >= lineY and relY < height - 2 - (self.scroll and self.scrollH and 18 or 0) and relY < lineY + rowHeight then
@@ -284,7 +296,11 @@ function ListClass:Draw(viewPort, noTooltip)
 			if icon then
 				DrawImage(icon, colOffset, lineY, 16, 16)
 			end
-			DrawString(colOffset + textX, lineY + textOffsetY, "LEFT", textHeight, colFont, text)
+			if userText and L10n and L10n.WithoutTranslation then
+				L10n.WithoutTranslation(DrawString, colOffset + textX, lineY + textOffsetY, "LEFT", textHeight, colFont, text)
+			else
+				DrawString(colOffset + textX, lineY + textOffsetY, "LEFT", textHeight, colFont, text)
+			end
 		end
 		if self.colLabels then
 			local mOver = relX >= colOffset and relX <= colOffset + colWidth and relY >= 0 and relY <= 18

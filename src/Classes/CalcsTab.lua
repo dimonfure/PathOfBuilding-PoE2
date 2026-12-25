@@ -165,7 +165,7 @@ function CalcsTabClass:CalcsTab(build)
 		} },
 		{ label = "Calculation Mode", { 
 			controlName = "mode", 
-					control = new("DropDownControl"):DropDownControl(nil, { 0, 0, 100, 16 }, buffModeDropList, function(index, value)
+					control = new("DropDownControl"):DropDownControl(nil, { 0, 0, 150, 16 }, buffModeDropList, function(index, value)
 				self.input.misc_buffMode = value.buffMode 
 				self:AddUndoState()
 				self.build.buildFlag = true

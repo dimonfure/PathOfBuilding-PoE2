@@ -123,7 +123,11 @@ function main:Init()
 
 	if not SetDPIScaleOverridePercent then SetDPIScaleOverridePercent = function(scale) end end
 
-	if launch.devMode and IsKeyDown("CTRL") or os.getenv("REGENERATE_MOD_CACHE") == "1" then
+	local sourceCheckout = launch.localizedBuild and io.open(((GetScriptPath and GetScriptPath() or "."):gsub("\\", "/")) .. "/Export/Main.lua", "r")
+	if sourceCheckout then
+		sourceCheckout:close()
+	end
+	if (launch.devMode or sourceCheckout) and IsKeyDown("CTRL") or os.getenv("REGENERATE_MOD_CACHE") == "1" then
 		-- If modLib.parseMod doesn't find a cache entry it generates it.
 		-- Not loading pre-generated cache causes it to be rebuilt
 		self.saveNewModCache = true
@@ -258,7 +262,7 @@ function main:Init()
 		return launch.devMode
 	end
 	self.controls.langToggle = new("ButtonControl"):ButtonControl({ "TOPLEFT", nil, "TOPLEFT" }, { function()
-		return (self.screenW or 800) - 74
+		return (self.screenW or 800) - 76
 	end, 4, 68, 20 }, "", function()
 		self:ToggleUiLanguage()
 	end)
@@ -939,6 +943,7 @@ function main:ChangeUserPath(newUserPath, ignoreBuild)
 		L10n:SetLanguage(self.uiLanguage or "ru")
 		self.uiLanguage = L10n.lang
 	end
+	self:SetWindowTitleSubtext()
 	self:LoadSharedItems()
 end
 
@@ -950,6 +955,7 @@ function main:ToggleUiLanguage()
 	L10n:SetLanguage(nextLang)
 	self.uiLanguage = L10n.lang
 	self:SaveSettings()
+	self:SetWindowTitleSubtext()
 end
 --- Opens the popup for the "Options" menu
 --- @param savedState table|nil optional passing of saved values, in case of reopening `{nodePowerTheme, colorPositive, ...}`
@@ -975,6 +981,7 @@ function main:OpenOptionsPopup(savedState)
 		defaultItemAffixQuality = self.defaultItemAffixQuality or 0.5,
 		showWarnings = self.showWarnings,
 		showEnglishHotkey = self.showEnglishHotkey or "CTRL+ALT",
+		uiLanguage = self.uiLanguage or (L10n and L10n.lang) or "ru",
 		slotOnlyTooltips = self.slotOnlyTooltips,
 		migrateAugments = self.migrateAugments,
 		notSupportedModTooltips = self.notSupportedModTooltips,
@@ -1082,7 +1089,7 @@ function main:OpenOptionsPopup(savedState)
 	controls.buildPath.tooltipText = "Overrides the default save location for builds.\nThe default location is: '"..self.defaultBuildPath.."'"
 
 	nextRow()
-	controls.nodePowerTheme = new("DropDownControl"):DropDownControl({ "TOPLEFT", controls.sectionAnchor, "TOPLEFT" }, { currentX + defaultLabelPlacementX, currentY, 100, 18 }, {
+	controls.nodePowerTheme = new("DropDownControl"):DropDownControl({ "TOPLEFT", controls.sectionAnchor, "TOPLEFT" }, { currentX + defaultLabelPlacementX, currentY, 150, 18 }, {
 		{ label = "Red & Blue", theme = "RED/BLUE" },
 		{ label = "Red & Green", theme = "RED/GREEN" },
 		{ label = "Green & Blue", theme = "GREEN/BLUE" },
@@ -1164,6 +1171,31 @@ function main:OpenOptionsPopup(savedState)
 		self.disableScrollControlInteraction = state
 	end)
 	controls.disableScrollControlInteraction.tooltipText = "Disable changing the values in controls such as dropdowns or numeric inputs when using the scroll wheel."
+
+	nextRow()
+	drawSectionHeader("language", "Interface language")
+	controls.uiLanguage = new("DropDownControl"):DropDownControl({ "TOPLEFT", controls.sectionAnchor, "TOPLEFT" }, { currentX + defaultLabelPlacementX, currentY, 140, 20 }, {
+		{ label = "Русский", lang = "ru" },
+		{ label = "English", lang = "en" },
+	}, function(_, value)
+		self.uiLanguage = value.lang
+		if L10n then
+			L10n:SetLanguage(value.lang)
+		end
+	end)
+	controls.uiLanguage:SelByValue(self.uiLanguage or "ru", "lang")
+	controls.uiLanguageLabel = new("LabelControl"):LabelControl({ "RIGHT", controls.uiLanguage, "LEFT" }, { defaultLabelSpacingPx, 0, 0, 16 }, "^7Interface language:")
+
+	nextRow()
+	controls.showEnglishHotkey = new("DropDownControl"):DropDownControl({ "TOPLEFT", controls.sectionAnchor, "TOPLEFT" }, { currentX + defaultLabelPlacementX, currentY, 140, 20 }, { "CTRL+ALT", "CTRL+SHIFT", "ALT+SHIFT" }, function(_, value)
+		self.showEnglishHotkey = value
+	end)
+	controls.showEnglishHotkey:SelByValue(self.showEnglishHotkey or "CTRL+ALT", "CTRL+ALT")
+	controls.showEnglishHotkeyLabel = new("LabelControl"):LabelControl({ "RIGHT", controls.showEnglishHotkey, "LEFT" }, { -6, 0, 0, 16 }, "^7Show English original:")
+	controls.showEnglishHotkey.tooltipText = "Hold this combination to show the hovered tooltip in the original English.\nCtrl+Alt is unused in tooltips and the passive tree."
+
+	nextRow()
+	controls.showEnglishHotkeyHint = new("LabelControl"):LabelControl({ "TOPLEFT", controls.sectionAnchor, "TOPLEFT" }, { currentX + 24, currentY, columnWidth - 48, 16 }, "^8Hold the hotkey to read the original English tooltip.")
 
 	nextRow()
 
@@ -1258,14 +1290,6 @@ function main:OpenOptionsPopup(savedState)
 	controls.notSupportedModTooltips.state = self.notSupportedModTooltips
 
 	nextRow()
-	controls.showEnglishHotkey = new("DropDownControl"):DropDownControl({ "TOPLEFT", controls.sectionAnchor, "TOPLEFT" }, { currentX + defaultLabelPlacementX, currentY, 140, 20 }, { "CTRL+ALT", "CTRL+SHIFT", "ALT+SHIFT" }, function(_, value)
-		self.showEnglishHotkey = value
-	end)
-	controls.showEnglishHotkey:SelByValue(self.showEnglishHotkey or "CTRL+ALT", "CTRL+ALT")
-	controls.showEnglishHotkeyLabel = new("LabelControl"):LabelControl({ "RIGHT", controls.showEnglishHotkey, "LEFT" }, { -6, 0, 0, 16 }, "^7Show English original:")
-	controls.showEnglishHotkey.tooltipText = "Hold this combination to show the hovered tooltip in the original English.\nCtrl+Alt is unused in tooltips and the passive tree."
-
-	nextRow()
 	controls.invertSliderScrollDirection = new("CheckBoxControl"):CheckBoxControl({ "TOPLEFT", controls.sectionAnchor, "TOPLEFT" }, { currentX + defaultLabelPlacementX, currentY, 20 }, "^7Invert slider scroll direction:", function(state)
 		self.invertSliderScrollDirection = state
 	end)
@@ -1325,8 +1349,13 @@ function main:OpenOptionsPopup(savedState)
 			end
 		end
 		SetDPIScaleOverridePercent(self.dpiScaleOverridePercent)
+		if L10n then
+			L10n:SetLanguage(self.uiLanguage or "ru")
+			self.uiLanguage = L10n.lang
+		end
 		main:ClosePopup()
 		main:SaveSettings()
+		main:SetWindowTitleSubtext()
 	end)
 	controls.cancel = new("ButtonControl"):ButtonControl({ "BOTTOM", nil, "BOTTOM" }, { 45, -10, 80, 20 }, "Cancel", function()
 		self.nodePowerTheme = savedState.nodePowerTheme
@@ -1348,6 +1377,11 @@ function main:OpenOptionsPopup(savedState)
 		self.defaultItemAffixQuality = savedState.defaultItemAffixQuality
 		self.showWarnings = savedState.showWarnings
 		self.showEnglishHotkey = savedState.showEnglishHotkey or "CTRL+ALT"
+		self.uiLanguage = savedState.uiLanguage or self.uiLanguage or "ru"
+		if L10n then
+			L10n:SetLanguage(self.uiLanguage)
+		end
+		self:SetWindowTitleSubtext()
 		self.slotOnlyTooltips = savedState.slotOnlyTooltips
 		self.migrateAugments = savedState.migrateAugments
 		self.notSupportedModTooltips = savedState.notSupportedModTooltips
@@ -2022,10 +2056,15 @@ function main:OpenCloudErrorPopup(fileName)
 end
 
 function main:SetWindowTitleSubtext(subtext)
-	if not subtext or not self.showTitlebarName then
-		SetWindowTitle(APP_NAME)
+	self.windowTitleSubtext = subtext or self.windowTitleSubtext
+	local appName = APP_NAME
+	if L10n and L10n.Ui then
+		appName = L10n.Ui(APP_NAME)
+	end
+	if not self.windowTitleSubtext or not self.showTitlebarName then
+		SetWindowTitle(appName)
 	else
-		SetWindowTitle(subtext.." - "..APP_NAME)
+		SetWindowTitle(self.windowTitleSubtext.." - "..appName)
 	end
 end
 

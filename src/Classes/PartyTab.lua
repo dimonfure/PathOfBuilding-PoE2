@@ -68,9 +68,20 @@ function PartyTabClass:PartyTab(build)
 	self.controls.notesDesc = new("LabelControl"):LabelControl({"TOPLEFT",self,"TOPLEFT"}, {8, 8, 150, theme.stringHeight}, notesDesc)
 	self.controls.notesDesc.width = function()
 		local width = self.width / 2 - 16
-		if width ~= self.controls.notesDesc.lastWidth then
+		local lang = (L10n and L10n.lang) or "en"
+		if width ~= self.controls.notesDesc.lastWidth or lang ~= self.controls.notesDesc.lastLang then
 			self.controls.notesDesc.lastWidth = width
-			self.controls.notesDesc.label = table.concat(main:WrapString(notesDesc, theme.stringHeight, width - 50), "\n")
+			self.controls.notesDesc.lastLang = lang
+			local source = notesDesc
+			if L10n and L10n.Translate then
+				local lines = { }
+				for line in (notesDesc .. "\n"):gmatch("(.-)\n") do
+					local lead, core = line:match("^(%s*)(.*)$")
+					lines[#lines + 1] = lead .. L10n.Translate(core)
+				end
+				source = table.concat(lines, "\n")
+			end
+			self.controls.notesDesc.label = table.concat(main:WrapString(source, theme.stringHeight, width - 50), "\n")
 		end
 		return width
 	end
@@ -330,7 +341,7 @@ function PartyTabClass:PartyTab(build)
 	self.controls.appendNotReplace = new("CheckBoxControl"):CheckBoxControl({"LEFT",self.controls.importCodeGo,"RIGHT"}, {60, 0, theme.buttonHeight}, "Append", function(state)
 	end, "This sets the import button to append to the current party lists instead of replacing them (curses will still replace)", false)
 	self.controls.appendNotReplace.x = function()
-		return (self.width > theme.widthThreshold1) and 60 or (-276)
+		return (self.width > theme.widthThreshold1) and 78 or (-276)
 	end
 	self.controls.appendNotReplace.y = function()
 		return (self.width > theme.widthThreshold1) and 0 or 24
