@@ -73,6 +73,9 @@ function GuidesTabClass:GuidesTab(build)
 	self.controls.settings = new("ButtonControl"):ButtonControl({ "LEFT", self.controls.refresh, "RIGHT" }, { 4, 0, 190, 20 }, "Translation settings", function()
 		self:OpenSettingsPopup()
 	end)
+	self.controls.updateCli = new("ButtonControl"):ButtonControl({ "LEFT", self.controls.settings, "RIGHT" }, { 4, 0, 130, 20 }, "Update sync", function()
+		self:UpdateGuideSyncExe()
+	end)
 
 	self.controls.changed = new("LabelControl"):LabelControl({ "TOPLEFT", self, "TOPLEFT" }, { 8, 36, 0, 32 }, function()
 		return self.changedText
@@ -181,6 +184,8 @@ function GuidesTabClass:GuidesTab(build)
 	end
 
 	self:RefreshList()
+	-- Quietly refresh guide_sync.exe after the Guides tab is created.
+	GuideSync.MaybeUpdateCli(true)
 	return self
 end
 
@@ -399,6 +404,9 @@ function GuidesTabClass:SetBusy(busy, text)
 	end
 	self.controls.refresh.enabled = not busy
 	self.controls.add.enabled = not busy
+	if self.controls.updateCli then
+		self.controls.updateCli.enabled = not busy
+	end
 end
 
 function GuidesTabClass:FinishBusy(ok, text)
@@ -436,6 +444,17 @@ function GuidesTabClass:RunUpdate()
 	else
 		self:RunCli({ "sync" }, T("Update finished"))
 	end
+end
+
+function GuidesTabClass:UpdateGuideSyncExe()
+	if self.busy then
+		return
+	end
+	self:SetBusy(true, T("Checking guide_sync.exe..."))
+	GuideSync.MaybeUpdateCli(false, function(ok, message)
+		local text = message ~= "" and T(message) or (ok and T("Done") or T("Could not update guide_sync.exe"))
+		self:FinishBusy(ok, text)
+	end)
 end
 
 function GuidesTabClass:OpenSelected()
@@ -818,6 +837,9 @@ function GuidesTabClass:LayoutToolbar()
 	self.controls.settings:SetAnchor("LEFT", self.controls.refresh, "RIGHT")
 	self.controls.settings.x = 4
 	self.controls.settings.y = 0
+	self.controls.updateCli:SetAnchor("LEFT", self.controls.settings, "RIGHT")
+	self.controls.updateCli.x = 4
+	self.controls.updateCli.y = 0
 end
 
 function GuidesTabClass:Draw(viewPort, inputEvents)

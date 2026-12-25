@@ -864,4 +864,160 @@ function GuideSync.OpenOllamaInstall()
 	OpenURL("https://ollama.com/download")
 end
 
+local FORK_RELEASES_LATEST = "https://api.github.com/repos/dimonfure/PathOfBuilding-PoE2/releases/latest"
+local FORK_RELEASES_LIST = "https://api.github.com/repos/dimonfure/PathOfBuilding-PoE2/releases"
+local CLI_EXE_NAME = "guide_sync.exe"
+local CLI_SHA_NAME = "guide_sync.exe.sha256"
+
+local function parseSha256(text)
+	for line in tostring(text or ""):gmatch("[^\r\n]+") do
+		local token = line:match("^%s*(%x+)")
+		if token and #token == 64 then
+			return token:lower()
+		end
+	end
+	return nil
+end
+
+function GuideSync.CliExePath()
+	local root = GuideSync.RepoRoot()
+	local candidates = {
+		root .. "/tools/guide_sync/" .. CLI_EXE_NAME,
+		root .. "/" .. CLI_EXE_NAME,
+	}
+	for _, path in ipairs(candidates) do
+		if fileExists(path) then
+			return path
+		end
+	end
+	if fileExists(root .. "/tools/guide_sync/__main__.py") or fileExists(root .. "/tools/guide_sync/build_exe.ps1") then
+		MakeDir(root .. "/tools/guide_sync")
+		return root .. "/tools/guide_sync/" .. CLI_EXE_NAME
+	end
+	return root .. "/" .. CLI_EXE_NAME
+end
+
+local function findReleaseAsset(release, name)
+	if type(release) ~= "table" or type(release.assets) ~= "table" then
+		return nil
+	end
+	for _, asset in ipairs(release.assets) do
+		if asset.name == name then
+			return asset
+		end
+	end
+	return nil
+end
+
+local function pickRelease(latest, list)
+	if findReleaseAsset(latest, CLI_EXE_NAME) then
+		return latest
+	end
+	if type(list) == "table" then
+		for _, release in ipairs(list) do
+			if findReleaseAsset(release, CLI_EXE_NAME) then
+				return release
+			end
+		end
+	end
+	return nil
+end
+
+local function finishCliUpdate(callback, ok, message)
+	if callback then
+		callback(ok, message)
+	end
+end
+
+-- silent=true: never interrupt the user when offline or when the fork has no release.
+function GuideSync.MaybeUpdateCli(silent, callback)
+	if not launch or not launch.DownloadPage then
+		finishCliUpdate(callback, false, "Could not check guide_sync.exe updates")
+		return
+	end
+	launch:DownloadPage(FORK_RELEASES_LATEST, function(body, errMsg)
+		local latest = (not errMsg and body) and dkjson.decode(body) or nil
+		local function withRelease(release)
+			if not release then
+				finishCliUpdate(callback, true, silent and "" or "No guide_sync.exe release is published yet")
+				return
+			end
+			local exeAsset = findReleaseAsset(release, CLI_EXE_NAME)
+			local shaAsset = findReleaseAsset(release, CLI_SHA_NAME)
+			if not exeAsset or not shaAsset then
+				finishCliUpdate(callback, true, silent and "" or "Release is missing guide_sync.exe or its SHA-256 file")
+				return
+			end
+			launch:DownloadPage(shaAsset.browser_download_url, function(shaBody, shaErr)
+				if shaErr or not shaBody then
+					finishCliUpdate(callback, silent and true or false, silent and "" or ("Could not download guide_sync.exe.sha256: " .. tostring(shaErr)))
+					return
+				end
+				local remoteHash = parseSha256(shaBody)
+				if not remoteHash then
+					finishCliUpdate(callback, silent and true or false, silent and "" or "Release SHA-256 file is invalid")
+					return
+				end
+				local dest = GuideSync.CliExePath()
+				local localData = fileExists(dest) and GuideSync.ReadFile(dest) or nil
+				local sha2 = require("sha2")
+				if localData and sha2.sha256(localData) == remoteHash then
+					finishCliUpdate(callback, true, silent and "" or "guide_sync.exe is already up to date")
+					return
+				end
+				launch:DownloadPage(exeAsset.browser_download_url, function(exeBody, exeErr)
+					if exeErr or not exeBody or exeBody == "" then
+						finishCliUpdate(callback, silent and true or false, silent and "" or ("Could not download guide_sync.exe: " .. tostring(exeErr)))
+						return
+					end
+					if sha2.sha256(exeBody) ~= remoteHash then
+						finishCliUpdate(callback, false, "Downloaded guide_sync.exe failed the SHA-256 check")
+						return
+					end
+					local tmp = dest .. ".tmp"
+					local backup = dest .. ".bak"
+					if not GuideSync.WriteFile(tmp, exeBody) then
+						finishCliUpdate(callback, false, "Could not write a temporary guide_sync.exe")
+						return
+					end
+					if fileExists(dest) then
+						os.remove(backup)
+						local current = GuideSync.ReadFile(dest)
+						if current then
+							GuideSync.WriteFile(backup, current)
+						end
+					end
+					os.remove(dest)
+					local renamed = os.rename(tmp, dest)
+					if not renamed then
+						if fileExists(backup) then
+							local old = GuideSync.ReadFile(backup)
+							if old then
+								GuideSync.WriteFile(dest, old)
+							end
+						end
+						os.remove(tmp)
+						finishCliUpdate(callback, false, "Could not replace guide_sync.exe")
+						return
+					end
+					GuideSync.WriteFile(dest:gsub("%.exe$", ".exe.sha256"), remoteHash .. "  " .. CLI_EXE_NAME .. "\n")
+					finishCliUpdate(callback, true, "guide_sync.exe updated")
+				end)
+			end)
+		end
+		if latest and findReleaseAsset(latest, CLI_EXE_NAME) then
+			withRelease(latest)
+			return
+		end
+		launch:DownloadPage(FORK_RELEASES_LIST, function(listBody, listErr)
+			if listErr then
+				finishCliUpdate(callback, true, silent and "" or ("Could not check GitHub Releases: " .. tostring(listErr or errMsg)))
+				return
+			end
+			local list = listBody and dkjson.decode(listBody) or nil
+			withRelease(pickRelease(latest, list))
+		end)
+	end)
+end
+
 return GuideSync

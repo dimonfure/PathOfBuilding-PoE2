@@ -3241,6 +3241,18 @@ local exact = {
 	["PoE Vault"] = "PoE Vault",
 	["Ollama models loaded"] = "Модели Ollama загружены",
 	["Ollama returned no models"] = "Ollama не вернула модели",
+	["Update sync"] = "Обновить синхронизатор",
+	["Checking guide_sync.exe..."] = "Проверка guide_sync.exe...",
+	["guide_sync.exe is already up to date"] = "guide_sync.exe уже актуален",
+	["guide_sync.exe updated"] = "guide_sync.exe обновлён",
+	["No guide_sync.exe release is published yet"] = "Релиз с guide_sync.exe ещё не опубликован",
+	["Release is missing guide_sync.exe or its SHA-256 file"] = "В релизе нет guide_sync.exe или файла SHA-256",
+	["Release SHA-256 file is invalid"] = "Файл SHA-256 релиза повреждён",
+	["Downloaded guide_sync.exe failed the SHA-256 check"] = "Скачанный guide_sync.exe не прошёл проверку SHA-256",
+	["Could not write a temporary guide_sync.exe"] = "Не удалось записать временный guide_sync.exe",
+	["Could not replace guide_sync.exe"] = "Не удалось заменить guide_sync.exe",
+	["Could not update guide_sync.exe"] = "Не удалось обновить guide_sync.exe",
+	["Could not check guide_sync.exe updates"] = "Не удалось проверить обновления guide_sync.exe",
 }
 
 local function T(text)

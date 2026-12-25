@@ -13,6 +13,7 @@ from detect import detect_site
 from extension import build_extension
 from launcher import open_live_guide
 from pack import PackError, export_guide, import_guide
+from self_update import apply_update
 from paths import (
     browser_extension_dir,
     browser_profile_dir,
@@ -269,6 +270,17 @@ def cmd_browse(_args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_self_update(args: argparse.Namespace) -> int:
+    root = None
+    try:
+        root = repo_root(args.root)
+    except FileNotFoundError:
+        root = Path(args.root).resolve() if args.root else None
+    payload = apply_update(root=root, check_only=args.check)
+    _print_result(payload)
+    return 0 if payload.get("ok") else 1
+
+
 def cmd_import(args: argparse.Namespace) -> int:
     root = repo_root(args.root)
     import_guide(root, args.id, Path(args.src))
@@ -333,6 +345,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     browse = sub.add_parser("browse")
     browse.set_defaults(func=cmd_browse)
+
+    self_update = sub.add_parser("self-update", help="Download guide_sync.exe from the fork GitHub Releases")
+    self_update.add_argument("--check", action="store_true", help="Compare hashes without replacing the executable")
+    self_update.set_defaults(func=cmd_self_update)
     return parser
 
 

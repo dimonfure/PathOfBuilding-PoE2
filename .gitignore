@@ -67,6 +67,10 @@ src/Data/Guides/*
 
 # Local installer output
 /dist/
+tools/guide_sync/guide_sync.exe
+tools/guide_sync/guide_sync.exe.sha256
+tools/guide_sync/guide_sync.exe.bak
+tools/guide_sync/guide_sync.exe.tmp
 
 .emmyrc.json
 .luarc.json
