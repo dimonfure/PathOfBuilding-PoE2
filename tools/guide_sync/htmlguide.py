@@ -308,27 +308,72 @@ def maxroll_structured_html(post: dict[str, Any] | None, article_html: str = "")
     return html if len(re.sub(r"<[^>]+>", "", html)) > 80 else None
 
 
-def sanitize_html(html: str) -> str:
-    tree = parse_html(html)
-    _sanitize_node(tree)
+DANGEROUS_TAGS = {
+    "script", "iframe", "object", "embed", "form", "input", "textarea",
+    "select", "base",
+}
+URL_ATTRS = {
+    "href", "src", "xlink:href", "action", "formaction", "poster", "cite", "data",
+}
+SAFE_DATA_IMAGE_RE = re.compile(
+    r"^data:image/(?:png|jpe?g|gif|webp|avif|bmp)(?:;|,)",
+    re.I,
+)
+BUILTIN_TAB_MARKERS = (
+    'querySelectorAll(".tab-btn")',
+    'addEventListener("click"',
+)
+
+
+def is_builtin_tab_script(node: Node) -> bool:
+    if node.tag != "script":
+        return False
+    body = text_content(node)
+    return all(marker in body for marker in BUILTIN_TAB_MARKERS)
+
+
+def sanitize_html(html: str, *, keep_builtin_script: bool = False) -> str:
+    skip = None
+    if keep_builtin_script:
+        skip = {
+            "style", "noscript", "svg", "iframe", "object", "embed",
+            "input", "textarea", "select", "base",
+        }
+    tree = parse_html(html, skip=skip)
+    _sanitize_node(tree, keep_builtin_script=keep_builtin_script)
     return serialize(tree)
 
 
-def _sanitize_node(node: Node) -> None:
+def _sanitize_node(node: Node, *, keep_builtin_script: bool = False) -> None:
     kept: list[Node] = []
     for child in node.children:
         if child.tag == "#text":
             kept.append(child)
             continue
-        _sanitize_node(child)
-        if _should_drop(child):
+        _sanitize_node(child, keep_builtin_script=keep_builtin_script)
+        if child.tag == "form":
+            kept.extend(child.children)
+            continue
+        if _should_drop(child, keep_builtin_script=keep_builtin_script):
             continue
         _clean_attrs(child)
         kept.append(child)
     node.children = kept
 
 
-def _should_drop(node: Node) -> bool:
+def _should_drop(node: Node, *, keep_builtin_script: bool = False) -> bool:
+    if node.tag in DANGEROUS_TAGS:
+        if keep_builtin_script and is_builtin_tab_script(node):
+            return False
+        return True
+    if node.tag == "meta":
+        equiv = (node.attr("http-equiv") or "").strip().lower()
+        if equiv == "refresh":
+            return True
+    if node.tag == "link":
+        rel = (node.attr("rel") or "").strip().lower()
+        if "import" in rel.split():
+            return True
     if node.tag in {"button", "nav"}:
         label = re.sub(r"\s+", " ", text_content(node)).strip().lower()
         if node.tag == "button":
@@ -354,14 +399,45 @@ def _should_drop(node: Node) -> bool:
     return False
 
 
+def _safe_url(value: str, *, attr: str) -> str | None:
+    raw = (value or "").strip()
+    if not raw:
+        return ""
+    compact = re.sub(r"[\s\x00-\x1f]+", "", raw).lower()
+    if compact.startswith(("javascript:", "vbscript:", "livescript:")):
+        return None
+    if compact.startswith("data:"):
+        if attr in {"src", "poster"} and SAFE_DATA_IMAGE_RE.match(compact):
+            return raw
+        return None
+    return raw
+
+
 def _clean_attrs(node: Node) -> None:
+    cleaned: list[tuple[str, str | None]] = []
+    for key, value in node.attrs:
+        name = (key or "").lower()
+        if name.startswith("on"):
+            continue
+        if name in URL_ATTRS and value is not None:
+            safe = _safe_url(value, attr=name)
+            if safe is None:
+                continue
+            cleaned.append((key, safe))
+            continue
+        cleaned.append((key, value))
+    node.attrs = cleaned
     style = node.attr("style")
     if style and BAD_STYLE_RE.search(style):
         node.attrs = [(k, v) for k, v in node.attrs if k != "style"]
     if node.tag == "img":
         src = node.attr("src") or node.attr("data-src") or _first_srcset(node.attr("srcset") or node.attr("data-srcset"))
         if src:
-            node.set_attr("src", src)
+            safe = _safe_url(src, attr="src")
+            if safe:
+                node.set_attr("src", safe)
+            else:
+                node.attrs = [(k, v) for k, v in node.attrs if k != "src"]
 
 
 def _first_srcset(value: str) -> str:

@@ -145,13 +145,34 @@ def _inline_mhtml_resources(html: str, resources: dict[str, tuple[str, bytes]]) 
     )
 
 
+def title_from_text(text: str, fallback: str = "Pasted guide") -> str:
+    for line in (text or "").splitlines():
+        stripped = line.strip()
+        if stripped:
+            return stripped[:120]
+    return fallback
+
+
+def looks_like_html(text: str) -> bool:
+    sample = (text or "").lstrip()[:400].lower()
+    return sample.startswith("<!") or sample.startswith("<html") or "<body" in sample or "<article" in sample or "<p" in sample
+
+
+def is_text_path(path: Path) -> bool:
+    name = path.name.lower()
+    if name in {".paste.txt", "paste.txt"} or name.endswith(".paste.txt"):
+        return True
+    return path.suffix.lower() in {".txt", ".text"}
+
+
 def text_to_html(text: str, title: str = "Pasted guide") -> str:
-    blocks = [chunk.strip() for chunk in re.split(r"\n\s*\n", text.strip()) if chunk.strip()]
+    blocks = [chunk.strip() for chunk in re.split(r"\n\s*\n", (text or "").strip()) if chunk.strip()]
     body = "\n".join(f"<p>{_escape_text(block).replace(chr(10), '<br>')}</p>" for block in blocks)
+    heading = title or title_from_text(text)
     return (
         "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\">"
-        f"<title>{_escape_text(title)}</title></head><body><article>"
-        f"<h1>{_escape_text(title)}</h1>{body}</article></body></html>"
+        f"<title>{_escape_text(heading)}</title></head><body><article>"
+        f"<h1>{_escape_text(heading)}</h1>{body}</article></body></html>"
     )
 
 
@@ -185,7 +206,8 @@ def load_source(
 ) -> tuple[str, str, str]:
     """Return (html, kind, origin). kind is url|file|text."""
     if text is not None:
-        return text_to_html(text, title=title), "text", "pasted-text"
+        heading = title if title and title != "Pasted guide" else title_from_text(text, title)
+        return text_to_html(text, title=heading), "text", "pasted-text"
     if path:
         file_path = Path(path)
         if not file_path.is_file():
@@ -193,9 +215,12 @@ def load_source(
         suffix = file_path.suffix.lower()
         if suffix in {".mhtml", ".mht"}:
             html = read_mhtml(file_path)
-        else:
-            html = read_html_file(file_path)
-        return html, "file", str(file_path.resolve())
+            return html, "file", str(file_path.resolve())
+        raw = read_html_file(file_path)
+        if is_text_path(file_path) or not looks_like_html(raw):
+            heading = title if title and title != "Pasted guide" else title_from_text(raw, title)
+            return text_to_html(raw, title=heading), "text", str(file_path.resolve())
+        return raw, "file", str(file_path.resolve())
     if url:
         parsed = urlparse(url)
         if parsed.scheme in {"http", "https"}:

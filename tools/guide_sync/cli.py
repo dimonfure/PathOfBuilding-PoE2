@@ -4,20 +4,48 @@ from __future__ import annotations
 
 import argparse
 import json
+import shutil
 import sys
 from pathlib import Path
 
 from browse import browse_file
 from detect import detect_site
-from pack import export_guide, import_guide
-from paths import guides_config, migrate_legacy_data, repo_root, set_data_dir
-from pipeline import GuardError, check_guide, sync_guide
-from source import SourceError
+from pack import PackError, export_guide, import_guide
+from paths import guide_dir, guides_config, migrate_legacy_data, repo_root, set_data_dir
+from pipeline import GuardError, check_guide, persist_pasted_source, sync_guide
+from source import SourceError, is_text_path, title_from_text
 from store import SITES, STATUSES, find_guide, load_guides, save_guides
+
+SYNC_RESULT_FIELDS = (
+    "updated",
+    "what_changed",
+    "pob_code",
+    "pob_url",
+    "planner_url",
+    "etag",
+    "last_modified",
+    "content_hash",
+    "last_sync",
+    "source",
+)
+
+
+def _force_utf8() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            reconfigure(encoding="utf-8", errors="replace")
 
 
 def _print_result(payload: dict) -> None:
     print(json.dumps(payload, ensure_ascii=False), flush=True)
+
+
+def _error(message: str, **extra: object) -> int:
+    payload = {"ok": False, "error": message}
+    payload.update(extra)
+    _print_result(payload)
+    return 1
 
 
 def _load(root: Path) -> tuple[Path, list]:
@@ -29,7 +57,7 @@ def _select(guides: list, guide_id: str | None, include_paused: bool = False) ->
     if guide_id:
         item = find_guide(guides, guide_id)
         if not item:
-            raise SystemExit(f"Unknown guide id: {guide_id}")
+            raise SourceError(f"Unknown guide id: {guide_id}")
         return [item]
     selected = []
     for item in guides:
@@ -39,28 +67,64 @@ def _select(guides: list, guide_id: str | None, include_paused: bool = False) ->
     return selected
 
 
+def _require_id_for_override(args: argparse.Namespace) -> None:
+    if (getattr(args, "file", None) or getattr(args, "text", None)) and not args.id:
+        command = getattr(args, "command", "sync")
+        raise SourceError(f"{command} --file and --text require --id")
+
+
+def merge_sync_results(path: Path, results: list[dict]) -> None:
+    latest = load_guides(path)
+    by_id = {item.get("id"): item for item in latest if item.get("id")}
+    for result in results:
+        if result.get("ok") is False:
+            continue
+        item = by_id.get(result.get("id"))
+        if not item:
+            continue
+        for field in SYNC_RESULT_FIELDS:
+            if field in result and result[field] is not None:
+                item[field] = result[field]
+    save_guides(path, latest)
+
+
+def _maybe_store_text_source(root: Path, guide: dict, file_path: str | None) -> None:
+    if not file_path:
+        return
+    path = Path(file_path)
+    if not path.is_file():
+        return
+    if not (is_text_path(path) or path.name.lower() in {".paste.txt", "paste.txt"}):
+        return
+    text = path.read_text(encoding="utf-8")
+    persist_pasted_source(root, guide, text)
+    if not guide.get("title"):
+        guide["title"] = title_from_text(text, guide.get("id") or "Pasted guide")
+
+
 def cmd_add(args: argparse.Namespace) -> int:
     root = repo_root(args.root)
     path, guides = _load(root)
     if find_guide(guides, args.id):
-        raise SystemExit(f"Guide already exists: {args.id}")
+        raise SourceError(f"Guide already exists: {args.id}")
     source = args.url or args.file
     if not source:
-        raise SystemExit("add requires --url or --file")
+        raise SourceError("add requires --url or --file")
     site = args.site or detect_site(source)
     if site not in SITES:
-        raise SystemExit(f"Unknown site: {site}")
-    guides.append(
-        {
-            "id": args.id,
-            "site": site,
-            "source": source,
-            "status": args.status,
-            "updated": None,
-        }
-    )
+        raise SourceError(f"Unknown site: {site}")
+    guide = {
+        "id": args.id,
+        "site": site,
+        "source": source,
+        "status": args.status,
+        "updated": None,
+    }
+    if args.file:
+        _maybe_store_text_source(root, guide, args.file)
+    guides.append(guide)
     save_guides(path, guides)
-    _print_result({"ok": True, "added": args.id})
+    _print_result({"ok": True, "added": args.id, "source": guide.get("source")})
     return 0
 
 
@@ -69,8 +133,11 @@ def cmd_remove(args: argparse.Namespace) -> int:
     path, guides = _load(root)
     kept = [item for item in guides if item.get("id") != args.id]
     if len(kept) == len(guides):
-        raise SystemExit(f"Unknown guide id: {args.id}")
+        raise SourceError(f"Unknown guide id: {args.id}")
     save_guides(path, kept)
+    directory = guide_dir(root, args.id)
+    if directory.is_dir():
+        shutil.rmtree(directory)
     _print_result({"ok": True, "removed": args.id})
     return 0
 
@@ -80,7 +147,7 @@ def cmd_pause(args: argparse.Namespace) -> int:
     path, guides = _load(root)
     item = find_guide(guides, args.id)
     if not item:
-        raise SystemExit(f"Unknown guide id: {args.id}")
+        raise SourceError(f"Unknown guide id: {args.id}")
     item["status"] = "active" if args.resume else "paused"
     save_guides(path, guides)
     _print_result({"ok": True, "id": args.id, "status": item["status"]})
@@ -88,6 +155,7 @@ def cmd_pause(args: argparse.Namespace) -> int:
 
 
 def _run_each(args: argparse.Namespace, fn) -> int:
+    _require_id_for_override(args)
     root = repo_root(args.root)
     _, guides = _load(root)
     selected = _select(guides, args.id)
@@ -96,17 +164,14 @@ def _run_each(args: argparse.Namespace, fn) -> int:
     for item in selected:
         try:
             result = fn(root, item, args)
+            if "id" not in result:
+                result["id"] = item.get("id")
             results.append(result)
-            if result.get("updated"):
-                item["updated"] = result["updated"]
-        except (GuardError, SourceError, RuntimeError, FileNotFoundError) as exc:
+        except (GuardError, SourceError, RuntimeError, FileNotFoundError, PackError, TimeoutError, OSError, ValueError) as exc:
             errors += 1
             results.append({"ok": False, "id": item.get("id"), "error": str(exc)})
             print(f"[err] {item.get('id')}: {exc}", flush=True)
-    if args.id is None:
-        save_guides(guides_config(root), guides)
-    elif selected:
-        save_guides(guides_config(root), guides)
+    merge_sync_results(guides_config(root), results)
     _print_result({"ok": errors == 0, "results": results})
     return 1 if errors else 0
 
@@ -210,13 +275,25 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    _force_utf8()
     parser = build_parser()
-    args = parser.parse_args(argv)
-    if args.data_dir:
-        set_data_dir(args.data_dir)
-        if args.command != "browse":
-            migrate_legacy_data(repo_root(args.root))
-    return args.func(args)
+    try:
+        args = parser.parse_args(argv)
+        if args.data_dir:
+            set_data_dir(args.data_dir)
+            if args.command != "browse":
+                migrate_legacy_data(repo_root(args.root))
+        return args.func(args)
+    except SystemExit as exc:
+        if exc.code in (0, None):
+            return 0
+        if isinstance(exc.code, str):
+            return _error(exc.code)
+        return int(exc.code) if isinstance(exc.code, int) else 1
+    except (GuardError, SourceError, RuntimeError, FileNotFoundError, PackError, TimeoutError, OSError, ValueError) as exc:
+        return _error(str(exc))
+    except Exception as exc:  # noqa: BLE001 - CLI must not print a traceback
+        return _error(str(exc))
 
 
 if __name__ == "__main__":

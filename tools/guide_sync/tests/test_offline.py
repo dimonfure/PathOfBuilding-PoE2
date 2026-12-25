@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
+import io
 import json
 import shutil
 import sys
 import tempfile
+import threading
 import unittest
+import zipfile
+from contextlib import redirect_stderr, redirect_stdout
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 PACKAGE = Path(__file__).resolve().parents[1]
@@ -17,14 +22,20 @@ sys.path.insert(0, str(PACKAGE))
 from adapters import parse_guide  # noqa: E402
 from blocks import annotate_terms, llm_text  # noqa: E402
 from cache import TranslationCache  # noqa: E402
+from cli import _force_utf8, main as cli_main  # noqa: E402
+import cli as cli_module  # noqa: E402
 from detect import is_cloudflare_stub  # noqa: E402
 from dictionary import Dictionary  # noqa: E402
 from htmlguide import maxroll_structured_html, sanitize_html  # noqa: E402
+from pack import export_guide, import_guide  # noqa: E402
+from paths import set_data_dir  # noqa: E402
 from pipeline import GuardError, check_guide, sync_guide  # noqa: E402
 from pobcode import convert_planner, decode_pob_code, encode_pob_code  # noqa: E402
-from source import load_source, read_mhtml  # noqa: E402
-from store import load_json  # noqa: E402
-from translate import group_batches, looks_untranslated, parse_numbered_batch  # noqa: E402
+from render import write_guide_html  # noqa: E402
+from source import load_source, read_mhtml, text_to_html  # noqa: E402
+from store import load_json, save_guides  # noqa: E402
+from translate import Translator, group_batches, looks_untranslated, parse_numbered_batch  # noqa: E402
+import pipeline  # noqa: E402
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 REPO = PACKAGE.parents[1]
@@ -62,6 +73,17 @@ def _write_root(tmp: Path) -> Path:
 
 
 class OfflineGuideSyncTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._progress_tmp = tempfile.TemporaryDirectory()
+        progress_file = Path(self._progress_tmp.name) / ".progress.txt"
+        self._old_progress = pipeline.progress_path
+        pipeline.progress_path = lambda: progress_file
+
+    def tearDown(self) -> None:
+        pipeline.progress_path = self._old_progress
+        set_data_dir(None)
+        self._progress_tmp.cleanup()
+
     def test_parse_sample_html(self) -> None:
         html = (FIXTURES / "sample_guide.html").read_text(encoding="utf-8")
         parsed = parse_guide(html, "other", "sample_guide.html")
@@ -312,5 +334,429 @@ class OfflineGuideSyncTests(unittest.TestCase):
         self.assertIn("AttributeOverride", decoded)
 
 
+def _cli(root: Path, data: Path, *args: str) -> tuple[int, dict, str]:
+    stdout = io.StringIO()
+    stderr = io.StringIO()
+    with redirect_stdout(stdout), redirect_stderr(stderr):
+        code = cli_main(["--root", str(root), "--data-dir", str(data), *args])
+    text = stdout.getvalue()
+    payload = {}
+    for line in reversed(text.splitlines()):
+        stripped = line.strip()
+        if stripped.startswith("{") and stripped.endswith("}"):
+            payload = json.loads(stripped)
+            break
+    return code, payload, text + stderr.getvalue()
+
+
+class _TranslatorHandler(BaseHTTPRequestHandler):
+    mode = "ok"
+    calls = 0
+    fail_after = 1
+
+    def log_message(self, format: str, *args) -> None:  # noqa: A003
+        return
+
+    def do_POST(self) -> None:  # noqa: N802
+        length = int(self.headers.get("Content-Length") or 0)
+        raw_req = self.rfile.read(length)
+        type(self).calls += 1
+        if self.mode == "timeout":
+            threading.Event().wait(2)
+            return
+        if self.mode == "http":
+            self.send_error(503, "unavailable")
+            return
+        if self.mode == "nonjson":
+            body = b"not-json"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if self.mode == "fail_second" and self.calls > self.fail_after:
+            self.send_error(500, "later batch failed")
+            return
+        prompt = ""
+        try:
+            prompt = json.loads(raw_req.decode("utf-8"))["messages"][-1]["content"]
+        except (json.JSONDecodeError, KeyError, IndexError, TypeError, UnicodeDecodeError):
+            prompt = ""
+        numbered = []
+        for line in prompt.splitlines():
+            if line.startswith("[") and "]" in line:
+                numbered.append(line.split("]", 1)[0] + "] Переведённый блок про энергетический щит.")
+        content = "\n".join(numbered) if numbered else "Переведённый блок про энергетический щит."
+        payload = {
+            "choices": [{"message": {"content": content}}]
+        }
+        raw = json.dumps(payload).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+
+class GuideSyncReviewFixesTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._progress_tmp = tempfile.TemporaryDirectory()
+        progress_file = Path(self._progress_tmp.name) / ".progress.txt"
+        self._old_progress = pipeline.progress_path
+        pipeline.progress_path = lambda: progress_file
+        self._work = tempfile.TemporaryDirectory()
+        self.root = _write_root(Path(self._work.name) / "repo")
+        self.data = Path(self._work.name) / "data"
+        self.data.mkdir()
+        set_data_dir(self.data)
+        save_guides(
+            self.data / "guides.json",
+            [
+                {
+                    "id": "sample",
+                    "site": "other",
+                    "source": str(FIXTURES / "sample_guide.html"),
+                    "status": "active",
+                    "updated": None,
+                }
+            ],
+        )
+        (self.data / "config.json").write_text(
+            (PACKAGE / "config.example.json").read_text(encoding="utf-8"),
+            encoding="utf-8",
+        )
+        (self.data / "translation_cache.json").write_text(
+            '{"version": 1, "entries": {}}\n', encoding="utf-8"
+        )
+
+    def tearDown(self) -> None:
+        pipeline.progress_path = self._old_progress
+        set_data_dir(None)
+        self._progress_tmp.cleanup()
+        self._work.cleanup()
+        self.assertFalse((PACKAGE / ".progress.txt").exists())
+
+    def test_m4_sanitizes_handlers_uris_and_dangerous_tags(self) -> None:
+        dirty = (
+            '<article><img src="https://example.test/x.png" onerror="alert(1)">'
+            '<a href="javascript:alert(1)">bad</a>'
+            '<a href="vbscript:msgbox(1)">vb</a>'
+            '<a href="data:text/html;base64,PHNjcmlwdD4=">data</a>'
+            '<p onclick="steal()" onmouseover="x()">Skill</p>'
+            '<form action="https://evil.test"><input name="q"></form>'
+            "<object data='x'></object><embed src='x'>"
+            '<meta http-equiv="refresh" content="0;url=https://evil.test">'
+            '<base href="https://evil.test/">'
+            '<link rel="import" href="https://evil.test/x.html">'
+            "<script>alert(1)</script>"
+            '<iframe src="https://evil.test"></iframe>'
+            "<p>Safe paragraph</p></article>"
+        )
+        clean = sanitize_html(dirty)
+        lowered = clean.lower()
+        self.assertNotIn("onerror", lowered)
+        self.assertNotIn("onclick", lowered)
+        self.assertNotIn("onmouseover", lowered)
+        self.assertNotIn("javascript:", lowered)
+        self.assertNotIn("vbscript:", lowered)
+        self.assertNotIn("<script", lowered)
+        self.assertNotIn("<iframe", lowered)
+        self.assertNotIn("<object", lowered)
+        self.assertNotIn("<embed", lowered)
+        self.assertNotIn("<form", lowered)
+        self.assertNotIn("<input", lowered)
+        self.assertNotIn("http-equiv", lowered)
+        self.assertNotIn("<base", lowered)
+        self.assertNotIn('rel="import"', lowered)
+        self.assertIn("Safe paragraph", clean)
+
+        page = Path(self._work.name) / "dirty.html"
+        page.write_text(
+            "<html><body><article><h1>Dirty Guide Title</h1>"
+            "<p>Energy Shield paragraph that is long enough to keep as a guide body.</p>"
+            '<img src="https://example.test/icon.webp" onerror="alert(1)">'
+            '<a href="javascript:alert(1)">click</a>'
+            "</article></body></html>",
+            encoding="utf-8",
+        )
+        guide = {"id": "dirty", "site": "other", "source": str(page), "status": "active"}
+        sync_guide(self.root, guide, identity=True, progress=lambda *_: None)
+        html = (self.data / "guides" / "dirty" / "guide.html").read_text(encoding="utf-8")
+        self.assertNotIn("onerror", html.lower())
+        self.assertNotIn("javascript:", html.lower())
+        self.assertIn('querySelectorAll(".tab-btn")', html)
+
+        imported = Path(self._work.name) / "evil.pobguide"
+        with zipfile.ZipFile(imported, "w") as zf:
+            zf.writestr(
+                "guide.html",
+                '<html><body><p onclick="x()">Imported</p>'
+                '<script>alert(1)</script>'
+                '<script>(function () { var buttons = document.querySelectorAll(".tab-btn");'
+                ' buttons.forEach(function (btn) { btn.addEventListener("click", function () {}); }); })();</script>'
+                "</body></html>",
+            )
+        import_guide(self.root, "imported", imported)
+        imported_html = (self.data / "guides" / "imported" / "guide.html").read_text(encoding="utf-8")
+        self.assertNotIn("onclick", imported_html.lower())
+        self.assertNotIn("alert(1)", imported_html)
+        self.assertIn('querySelectorAll(".tab-btn")', imported_html)
+
+    def test_m5_merge_preserves_concurrent_rename_pause_delete(self) -> None:
+        save_guides(
+            self.data / "guides.json",
+            [
+                {"id": "keep", "site": "other", "source": "a", "status": "active", "title": "Old"},
+                {"id": "pause-me", "site": "other", "source": "b", "status": "active"},
+                {"id": "gone", "site": "other", "source": "c", "status": "active"},
+            ],
+        )
+        original_sync = cli_module.sync_guide
+
+        def fake_sync(root, guide, **kwargs):
+            latest = json.loads((self.data / "guides.json").read_text(encoding="utf-8"))
+            rewritten = []
+            for item in latest["guides"]:
+                if item["id"] == "keep":
+                    item["title"] = "Renamed during sync"
+                elif item["id"] == "pause-me":
+                    item["status"] = "paused"
+                elif item["id"] == "gone":
+                    continue
+                rewritten.append(item)
+            save_guides(self.data / "guides.json", rewritten)
+            return {
+                "ok": True,
+                "id": guide["id"],
+                "updated": "2026-12-25",
+                "what_changed": "notes",
+                "pob_url": "https://pobb.in/x",
+                "pob_code": "abc",
+                "planner_url": None,
+                "etag": "etag-1",
+                "last_modified": "Wed, 01 Jan 2026 00:00:00 GMT",
+                "content_hash": "hash",
+                "last_sync": "2026-12-25T00:00:00Z",
+            }
+
+        cli_module.sync_guide = fake_sync  # type: ignore[assignment]
+        try:
+            code, payload, log = _cli(self.root, self.data, "sync", "--id", "keep", "--identity")
+        finally:
+            cli_module.sync_guide = original_sync  # type: ignore[assignment]
+        self.assertEqual(code, 0, log)
+        self.assertTrue(payload.get("ok"))
+        saved = load_json(self.data / "guides.json", {})
+        by_id = {item["id"]: item for item in saved["guides"]}
+        self.assertEqual(by_id["keep"]["title"], "Renamed during sync")
+        self.assertEqual(by_id["keep"]["updated"], "2026-12-25")
+        self.assertEqual(by_id["pause-me"]["status"], "paused")
+        self.assertNotIn("gone", by_id)
+
+    def test_m6_translator_errors_are_json_and_cache_is_kept(self) -> None:
+        server = ThreadingHTTPServer(("127.0.0.1", 0), _TranslatorHandler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            host, port = server.server_address[:2]
+            (self.data / "config.json").write_text(
+                json.dumps(
+                    {
+                        "base_url": f"http://{host}:{port}/v1",
+                        "model": "test",
+                        "api_key": "",
+                        "timeout": 1,
+                        "temperature": 0,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            page = Path(self._work.name) / "long.html"
+            paragraphs = "".join(
+                f"<p>{'Energy Shield stacking and minion damage for the guide body. ' * 18}Paragraph {i}.</p>"
+                for i in range(6)
+            )
+            page.write_text(
+                f"<html><body><article><h1>Cache Guide</h1>{paragraphs}</article></body></html>",
+                encoding="utf-8",
+            )
+            save_guides(
+                self.data / "guides.json",
+                [{"id": "cache", "site": "other", "source": str(page), "status": "active"}],
+            )
+            _TranslatorHandler.mode = "fail_second"
+            _TranslatorHandler.calls = 0
+            _TranslatorHandler.fail_after = 1
+            code, payload, log = _cli(self.root, self.data, "sync", "--id", "cache")
+            self.assertNotEqual(code, 0)
+            self.assertFalse(payload.get("ok"))
+            self.assertNotIn("Traceback", log)
+            cache = TranslationCache(self.data / "translation_cache.json")
+            self.assertGreater(len(cache.entries), 0)
+
+            for mode in ("timeout", "http", "nonjson"):
+                _TranslatorHandler.mode = mode
+                _TranslatorHandler.calls = 0
+                code, payload, log = _cli(self.root, self.data, "sync", "--id", "cache", "--force")
+                self.assertNotEqual(code, 0, mode)
+                self.assertEqual(payload.get("ok"), False, mode)
+                self.assertTrue(payload.get("error") or payload.get("results"), mode)
+                self.assertNotIn("Traceback", log)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_m7_hash_change_updates_without_date_or_changelog(self) -> None:
+        page = Path(self._work.name) / "nodate.html"
+        page.write_text(
+            "<html><body><article><h1>No Date Guide</h1>"
+            "<p>First version of a guide paragraph about Energy Shield.</p>"
+            "</article></body></html>",
+            encoding="utf-8",
+        )
+        guide = {"id": "nodate", "site": "other", "source": str(page), "status": "active"}
+        first = sync_guide(self.root, guide, identity=True, progress=lambda *_: None)
+        self.assertTrue(first["changed"])
+        html = (self.data / "guides" / "nodate" / "guide.html").read_text(encoding="utf-8")
+        self.assertIn("First version", html)
+        page.write_text(
+            "<html><body><article><h1>No Date Guide</h1>"
+            "<p>Second version of a guide paragraph about Energy Shield.</p>"
+            "</article></body></html>",
+            encoding="utf-8",
+        )
+        second = sync_guide(self.root, guide, identity=True, progress=lambda *_: None)
+        self.assertTrue(second["changed"])
+        updated = (self.data / "guides" / "nodate" / "guide.html").read_text(encoding="utf-8")
+        self.assertIn("Second version", updated)
+        self.assertNotIn("First version", updated)
+
+    def test_m8_pasted_text_keeps_paragraphs_and_unique_source(self) -> None:
+        shared = self.data / ".paste.txt"
+        shared.write_text("Minion starter title\n\nFirst paragraph.\nStill first.\n\nSecond paragraph.", encoding="utf-8")
+        code, payload, log = _cli(self.root, self.data, "add", "--id", "paste-a", "--file", str(shared))
+        self.assertEqual(code, 0, log)
+        stored = self.data / "guides" / "paste-a" / "source.txt"
+        self.assertTrue(stored.is_file())
+        self.assertEqual(payload.get("source"), str(stored))
+        shared.write_text("Other guide title\n\nDifferent body.", encoding="utf-8")
+        code, payload, log = _cli(self.root, self.data, "add", "--id", "paste-b", "--file", str(shared))
+        self.assertEqual(code, 0, log)
+        self.assertTrue((self.data / "guides" / "paste-b" / "source.txt").is_file())
+        self.assertIn("Minion starter title", stored.read_text(encoding="utf-8"))
+        code, payload, log = _cli(
+            self.root, self.data, "sync", "--id", "paste-a", "--file", str(shared), "--identity"
+        )
+        self.assertEqual(code, 0, log)
+        html = (self.data / "guides" / "paste-a" / "guide.html").read_text(encoding="utf-8")
+        self.assertIn("Minion starter title", html)
+        self.assertIn("First paragraph.", html)
+        self.assertIn("<br>", html)
+        self.assertIn("Second paragraph.", html)
+        self.assertNotIn("Untitled guide", html)
+        rendered = text_to_html("Title line\n\nPara one.\nline two.\n\nPara two.", title="Title line")
+        self.assertIn("<p>Para one.<br>line two.</p>", rendered)
+        self.assertIn("<h1>Title line</h1>", rendered)
+
+    def test_m7_cli_remove_deletes_guide_dir_and_assets(self) -> None:
+        guide = {
+            "id": "sample",
+            "site": "other",
+            "source": str(FIXTURES / "sample_guide.html"),
+            "status": "active",
+        }
+        sync_guide(self.root, guide, identity=True, progress=lambda *_: None)
+        assets = self.data / "guides" / "sample" / "assets"
+        assets.mkdir(parents=True, exist_ok=True)
+        (assets / "icon.webp").write_bytes(b"img")
+        code, payload, log = _cli(self.root, self.data, "remove", "--id", "sample")
+        self.assertEqual(code, 0, log)
+        self.assertTrue(payload.get("ok"))
+        self.assertFalse((self.data / "guides" / "sample").exists())
+
+    def test_m8_export_import_assets_backup_and_clean_errors(self) -> None:
+        guide = {
+            "id": "sample",
+            "site": "other",
+            "source": str(FIXTURES / "sample_guide.html"),
+            "status": "active",
+        }
+        sync_guide(self.root, guide, identity=True, progress=lambda *_: None)
+        assets = self.data / "guides" / "sample" / "assets"
+        assets.mkdir(parents=True, exist_ok=True)
+        (assets / "icon.webp").write_bytes(b"webp-bytes")
+        archive = Path(self._work.name) / "sample.pobguide"
+        code, payload, log = _cli(self.root, self.data, "export", "--id", "sample", "--out", str(archive))
+        self.assertEqual(code, 0, log)
+        with zipfile.ZipFile(archive) as zf:
+            names = zf.namelist()
+        self.assertIn("guide.html", names)
+        self.assertTrue(any(name.startswith("assets/") for name in names))
+
+        previous = (self.data / "guides" / "sample" / "guide.html").read_text(encoding="utf-8")
+        code, payload, log = _cli(self.root, self.data, "import", "--id", "sample", "--src", str(archive))
+        self.assertEqual(code, 0, log)
+        self.assertTrue((self.data / "guides" / "sample" / "guide.html.bak").is_file())
+        self.assertEqual(
+            (self.data / "guides" / "sample" / "guide.html.bak").read_text(encoding="utf-8"),
+            previous,
+        )
+        self.assertTrue((self.data / "guides" / "sample" / "assets" / "icon.webp").is_file())
+
+        bad = Path(self._work.name) / "broken.pobguide"
+        bad.write_bytes(b"not-a-zip")
+        code, payload, log = _cli(self.root, self.data, "import", "--id", "sample", "--src", str(bad))
+        self.assertNotEqual(code, 0)
+        self.assertEqual(payload.get("ok"), False)
+        self.assertIn("error", payload)
+        self.assertNotIn("Traceback", log)
+
+        code, payload, log = _cli(self.root, self.data, "export", "--id", "missing-id", "--out", str(archive))
+        self.assertNotEqual(code, 0)
+        self.assertEqual(payload.get("ok"), False)
+        self.assertNotIn("Traceback", log)
+
+    def test_m17_sync_file_requires_id(self) -> None:
+        page = Path(self._work.name) / "one.html"
+        page.write_text("<html><body><article><h1>One</h1><p>Body text for the guide.</p></article></body></html>", encoding="utf-8")
+        code, payload, log = _cli(self.root, self.data, "sync", "--file", str(page), "--identity")
+        self.assertNotEqual(code, 0)
+        self.assertEqual(payload.get("ok"), False)
+        self.assertIn("--id", payload.get("error", "") + log)
+        self.assertNotIn("Traceback", log)
+
+    def test_m18_zero_temperature_and_timeout_are_kept(self) -> None:
+        translator = Translator({"timeout": 0, "temperature": 0})
+        self.assertEqual(translator.timeout, 0)
+        self.assertEqual(translator.temperature, 0.0)
+        missing = Translator({})
+        self.assertEqual(missing.timeout, 120)
+        self.assertEqual(missing.temperature, 0.2)
+
+    def test_p1_cli_forces_utf8_stdio(self) -> None:
+        _force_utf8()
+        self.assertEqual((sys.stdout.encoding or "").lower().replace("_", "-"), "utf-8")
+        self.assertEqual((sys.stderr.encoding or "").lower().replace("_", "-"), "utf-8")
+        code, payload, log = _cli(self.root, self.data, "check", "--id", "sample")
+        self.assertIn(code, (0, 1), log)
+
+    def test_render_keeps_builtin_tab_script(self) -> None:
+        dest = Path(self._work.name) / "guide.html"
+        write_guide_html(
+            dest,
+            title="Tabs",
+            site="other",
+            updated=None,
+            what_changed="",
+            pob_url=None,
+            pob_code=None,
+            content_html='<section class="guide-tabs"><button class="tab-btn" data-tab="a">A</button></section>',
+        )
+        html = dest.read_text(encoding="utf-8")
+        self.assertIn('querySelectorAll(".tab-btn")', html)
+
+
 if __name__ == "__main__":
     unittest.main()
+

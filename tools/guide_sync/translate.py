@@ -75,8 +75,10 @@ class Translator:
         self.base_url = str(config.get("base_url") or "http://localhost:11434/v1").rstrip("/")
         self.model = str(config.get("model") or "qwen2.5:14b")
         self.api_key = str(config.get("api_key") or "")
-        self.timeout = int(config.get("timeout") or 120)
-        self.temperature = float(config.get("temperature") or 0.2)
+        timeout = config.get("timeout")
+        self.timeout = 120 if timeout is None else int(timeout)
+        temperature = config.get("temperature")
+        self.temperature = 0.2 if temperature is None else float(temperature)
         self.identity = identity
 
     def translate_block(self, text: str, terms: list[tuple[str, str]]) -> str:
@@ -156,9 +158,22 @@ class Translator:
         req = urllib.request.Request(url, data=body, headers=headers, method="POST")
         try:
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
+                raw = resp.read().decode("utf-8")
+        except urllib.error.HTTPError as exc:
+            raise RuntimeError(f"Translator HTTP {exc.code}: {exc.reason}") from exc
+        except TimeoutError as exc:
+            raise RuntimeError(f"Translator timed out after {self.timeout}s") from exc
         except urllib.error.URLError as exc:
+            reason = getattr(exc, "reason", exc)
+            if isinstance(reason, TimeoutError) or "timed out" in str(reason).lower():
+                raise RuntimeError(f"Translator timed out after {self.timeout}s") from exc
+            raise RuntimeError(f"Translator request failed: {reason}") from exc
+        except OSError as exc:
             raise RuntimeError(f"Translator request failed: {exc}") from exc
+        try:
+            data = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            raise RuntimeError("Translator returned a non-JSON response") from exc
         try:
             return str(data["choices"][0]["message"]["content"]).strip()
         except (KeyError, IndexError, TypeError) as exc:

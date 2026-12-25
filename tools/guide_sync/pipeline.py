@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
@@ -14,7 +15,14 @@ from htmlguide import download_images, rewrite_local_images, sanitize_html
 from paths import cache_path, guide_dir, l10n_exact, l10n_stats, progress_path, translator_config
 from pobcode import convert_planner, convert_planner_url, is_planner_url
 from render import write_guide_html
-from source import SourceError, absolutize_urls, fetch_url_meta, load_source
+from source import (
+    SourceError,
+    absolutize_urls,
+    fetch_url_meta,
+    is_text_path,
+    load_source,
+    title_from_text,
+)
 from store import backup_file, load_json, load_translator_config, save_json
 from translate import Translator, group_batches
 
@@ -23,6 +31,30 @@ Progress = Callable[[str, int], None]
 
 class GuardError(RuntimeError):
     pass
+
+
+def _sync_stamp() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _result_meta(guide: dict[str, Any], meta: dict[str, Any] | None, previous: dict[str, Any] | None = None) -> dict[str, Any]:
+    meta = meta or {}
+    previous = previous or {}
+    payload = {
+        "updated": meta.get("updated") if meta.get("updated") is not None else previous.get("updated"),
+        "what_changed": meta.get("what_changed") if meta.get("what_changed") is not None else previous.get("what_changed") or "",
+        "pob_url": meta.get("pob_url") if "pob_url" in meta else previous.get("pob_url"),
+        "pob_code": meta.get("pob_code") if "pob_code" in meta else previous.get("pob_code"),
+        "planner_url": meta.get("planner_url") if "planner_url" in meta else previous.get("planner_url"),
+        "etag": meta.get("http_etag") or meta.get("etag") or previous.get("http_etag") or previous.get("etag"),
+        "last_modified": meta.get("http_last_modified") or meta.get("last_modified") or previous.get("http_last_modified") or previous.get("last_modified"),
+        "content_hash": meta.get("content_hash") or meta.get("source_hash") or previous.get("content_hash") or previous.get("source_hash"),
+        "last_sync": _sync_stamp(),
+    }
+    source = guide.get("source")
+    if source:
+        payload["source"] = source
+    return payload
 
 
 def emit_progress(progress: Progress | None, message: str, percent: int) -> None:
@@ -40,19 +72,63 @@ def load_previous_meta(root: Path, guide_id: str) -> dict[str, Any]:
     return load_json(guide_dir(root, guide_id) / "meta.json", {})
 
 
+SHARED_PASTE_NAMES = {".paste.txt", "paste.txt"}
+
+
+def _guide_title(guide: dict[str, Any], text: str | None = None) -> str:
+    named = str(guide.get("title") or "").strip()
+    if named:
+        return named
+    if text:
+        return title_from_text(text, str(guide.get("id") or "Pasted guide"))
+    return str(guide.get("id") or "Pasted guide")
+
+
+def persist_pasted_source(root: Path, guide: dict[str, Any], text: str) -> Path:
+    out_dir = guide_dir(root, guide["id"])
+    out_dir.mkdir(parents=True, exist_ok=True)
+    dest = out_dir / "source.txt"
+    dest.write_text(text, encoding="utf-8")
+    guide["source"] = str(dest)
+    return dest
+
+
+def _read_text_file(path: Path) -> str:
+    return path.read_text(encoding="utf-8")
+
+
+def _resolve_local_path(root: Path, guide: dict[str, Any], path: str) -> str:
+    file_path = Path(path)
+    own = guide_dir(root, guide["id"]) / "source.txt"
+    if file_path.name.lower() in SHARED_PASTE_NAMES and own.is_file():
+        return str(own)
+    return path
+
+
 def resolve_source(
     guide: dict[str, Any],
     *,
     path: str | None,
     text: str | None,
     previous: dict[str, Any] | None = None,
+    root: Path | None = None,
 ) -> tuple[str, str, str, dict[str, Any]]:
     source = guide.get("source") or ""
     if text is not None:
-        html, kind, origin = load_source(text=text, title=guide.get("id") or "Pasted guide")
+        if root is not None:
+            persist_pasted_source(root, guide, text)
+        html, kind, origin = load_source(text=text, title=_guide_title(guide, text))
         return html, kind, origin, {}
     if path:
-        html, kind, origin = load_source(path=path)
+        resolved = _resolve_local_path(root, guide, path) if root is not None else path
+        file_path = Path(resolved)
+        if file_path.is_file() and (is_text_path(file_path) or file_path.name.lower() in SHARED_PASTE_NAMES):
+            pasted = _read_text_file(file_path)
+            if root is not None:
+                persist_pasted_source(root, guide, pasted)
+            html, kind, origin = load_source(text=pasted, title=_guide_title(guide, pasted))
+            return html, kind, origin, {}
+        html, kind, origin = load_source(path=resolved, title=_guide_title(guide))
         return html, kind, origin, {}
     if source.startswith(("http://", "https://")):
         prev = previous or {}
@@ -65,14 +141,20 @@ def resolve_source(
             return "", "url", source, {"not_modified": True, **meta}
         return absolutize_urls(html, source), "url", source, meta
     if source:
-        html, kind, origin = load_source(path=source)
+        resolved = _resolve_local_path(root, guide, source) if root is not None else source
+        file_path = Path(resolved)
+        if file_path.is_file() and is_text_path(file_path):
+            pasted = _read_text_file(file_path)
+            html, kind, origin = load_source(text=pasted, title=_guide_title(guide, pasted))
+            return html, kind, origin, {}
+        html, kind, origin = load_source(path=resolved, title=_guide_title(guide))
         return html, kind, origin, {}
     raise SourceError(f"Guide {guide.get('id')} has no source")
 
 
 def inspect_guide(root: Path, guide: dict[str, Any], *, path: str | None = None, text: str | None = None) -> dict[str, Any]:
     previous = load_previous_meta(root, guide["id"])
-    html, kind, origin, http_meta = resolve_source(guide, path=path, text=text, previous=previous)
+    html, kind, origin, http_meta = resolve_source(guide, path=path, text=text, previous=previous, root=root)
     if http_meta.get("not_modified"):
         return {
             "html": html,
@@ -91,9 +173,8 @@ def inspect_guide(root: Path, guide: dict[str, Any], *, path: str | None = None,
     parsed = parse_guide(html, site, origin)
     _attach_pob_code(root, parsed)
     content_hash = sha256_text(html)
-    unchanged = bool(previous) and previous.get("updated") == parsed.get("updated") and previous.get("changelog_hash") == parsed.get("changelog_hash")
-    if previous.get("source_hash") and previous.get("source_hash") == content_hash:
-        unchanged = True
+    prev_hash = previous.get("source_hash") if previous else None
+    unchanged = bool(prev_hash) and prev_hash == content_hash
     return {
         "html": html,
         "kind": kind,
@@ -267,6 +348,7 @@ def _translate_blocks(
             for local_i, result in zip(group, results):
                 item = pending[local_i]
                 cache.put(item["digest"], item["plain"], result, translator.model if not translator.identity else "identity")
+                cache.save()
                 apply_translation(item["block"], result, item["terms"])
                 translated_blocks += 1
                 if previous:
@@ -288,6 +370,7 @@ def _translate_blocks(
             cached_blocks += 0
             if cached is None:
                 cache.put(digest, block["source"], block["source"], "identity")
+                cache.save()
                 translated_blocks += 1
             else:
                 cached_blocks += 1
@@ -336,14 +419,15 @@ def sync_guide(
     if (info.get("not_modified") or info["unchanged"]) and not force and ready:
         emit_progress(progress, "unchanged, skip translation", 100)
         parsed = info.get("parsed") or previous
-        return {
+        result = {
             "ok": True,
             "id": guide["id"],
             "changed": False,
-            "updated": parsed.get("updated") or previous.get("updated"),
             "translated_blocks": 0,
             "cached_blocks": 0,
         }
+        result.update(_result_meta(guide, parsed if isinstance(parsed, dict) else previous, previous))
+        return result
 
     parsed = info["parsed"]
     try:
@@ -368,17 +452,15 @@ def sync_guide(
         _write_english_html(out_dir, guide, info, meta)
         save_json(out_dir / "meta.json", meta)
         emit_progress(progress, "done", 100)
-        return {
+        result = {
             "ok": True,
             "id": guide["id"],
             "changed": True,
-            "updated": meta.get("updated"),
             "translated_blocks": 0,
             "cached_blocks": 0,
-            "what_changed": meta.get("what_changed"),
-            "pob_url": meta.get("pob_url"),
-            "pob_code": meta.get("pob_code"),
         }
+        result.update(_result_meta(guide, meta, previous))
+        return result
 
     if info["unchanged"] and not force and translated_html.is_file() and not english_html.is_file():
         emit_progress(progress, "write english original", 90)
@@ -387,14 +469,15 @@ def sync_guide(
         _write_english_html(out_dir, guide, info, meta)
         save_json(out_dir / "meta.json", meta)
         emit_progress(progress, "done", 100)
-        return {
+        result = {
             "ok": True,
             "id": guide["id"],
             "changed": False,
-            "updated": meta.get("updated"),
             "translated_blocks": 0,
             "cached_blocks": 0,
         }
+        result.update(_result_meta(guide, meta, previous))
+        return result
 
     emit_progress(progress, "split blocks", 20)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -403,9 +486,13 @@ def sync_guide(
     dictionary = Dictionary(l10n_exact(root), l10n_stats(root))
     cache = TranslationCache(cache_path(root))
     translator = Translator(load_translator_config(translator_config(root)), identity=identity)
-    translated_blocks, cached_blocks, what_changed_parts = _translate_blocks(
-        blocks, dictionary, cache, translator, previous, progress
-    )
+    try:
+        translated_blocks, cached_blocks, what_changed_parts = _translate_blocks(
+            blocks, dictionary, cache, translator, previous, progress
+        )
+    except Exception:
+        cache.save()
+        raise
 
     emit_progress(progress, "write output", 95)
     content_html = render_tree(tree)
@@ -427,14 +514,12 @@ def sync_guide(
     save_json(out_dir / "meta.json", meta)
     cache.save()
     emit_progress(progress, "done", 100)
-    return {
+    result = {
         "ok": True,
         "id": guide["id"],
         "changed": True,
-        "updated": meta["updated"],
         "translated_blocks": translated_blocks,
         "cached_blocks": cached_blocks,
-        "what_changed": meta["what_changed"],
-        "pob_url": meta["pob_url"],
-        "pob_code": meta["pob_code"],
     }
+    result.update(_result_meta(guide, meta, previous))
+    return result

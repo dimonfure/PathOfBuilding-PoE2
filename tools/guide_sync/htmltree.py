@@ -10,7 +10,10 @@ VOID = {
     "area", "base", "br", "col", "embed", "hr", "img", "input",
     "link", "meta", "param", "source", "track", "wbr",
 }
-SKIP = {"script", "style", "noscript", "svg", "iframe"}
+SKIP = {
+    "script", "style", "noscript", "svg", "iframe", "object", "embed",
+    "input", "textarea", "select", "base",
+}
 BLOCK = {
     "p", "h1", "h2", "h3", "h4", "h5", "h6", "li", "td", "th",
     "figcaption", "blockquote", "dt", "dd", "summary", "pre",
@@ -42,20 +45,22 @@ class Node:
 
 
 class TreeBuilder(HTMLParser):
-    def __init__(self) -> None:
+    def __init__(self, skip: set[str] | None = None) -> None:
         super().__init__(convert_charrefs=True)
         self.root = Node("document")
         self.stack = [self.root]
         self._skip = 0
+        self.skip_tags = skip if skip is not None else SKIP
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         tag = tag.lower()
         if self._skip:
-            if tag in SKIP:
+            if tag in self.skip_tags:
                 self._skip += 1
             return
-        if tag in SKIP:
-            self._skip = 1
+        if tag in self.skip_tags:
+            if tag not in VOID:
+                self._skip = 1
             return
         node = Node(tag, attrs)
         self.stack[-1].children.append(node)
@@ -65,7 +70,7 @@ class TreeBuilder(HTMLParser):
     def handle_endtag(self, tag: str) -> None:
         tag = tag.lower()
         if self._skip:
-            if tag in SKIP:
+            if tag in self.skip_tags:
                 self._skip -= 1
             return
         for i in range(len(self.stack) - 1, 0, -1):
@@ -87,8 +92,8 @@ class TreeBuilder(HTMLParser):
         return
 
 
-def parse_html(html: str) -> Node:
-    builder = TreeBuilder()
+def parse_html(html: str, *, skip: set[str] | None = None) -> Node:
+    builder = TreeBuilder(skip=skip)
     builder.feed(html)
     builder.close()
     return builder.root

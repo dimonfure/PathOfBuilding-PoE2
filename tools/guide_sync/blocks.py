@@ -94,7 +94,8 @@ def restore_block_html(block: dict, translated: str) -> str:
             return html
         return _opening_tag(html)
 
-    return PLACEHOLDER_RE.sub(repl, translated)
+    restored = PLACEHOLDER_RE.sub(repl, translated)
+    return restored.replace("\n", "<br>")
 
 
 def _rebuild_with_placeholders(block: dict, translated: str) -> str:
