@@ -58,9 +58,23 @@ def is_glossary_key(term: str) -> bool:
 
 
 class Dictionary:
-    def __init__(self, exact_path: Path, stats_path: Path | None = None) -> None:
+    def __init__(
+        self,
+        exact_path: Path,
+        stats_path: Path | None = None,
+        overrides: list[tuple[str, str]] | None = None,
+    ) -> None:
         self.exact = _load_tsv(exact_path)
         self.stats = _load_tsv(stats_path) if stats_path else {}
+        # Mandatory [TERMS] from guide_translation_instructions.txt beat bulk TSV rows
+        # (ru_exact.tsv maps Huntress to Охотница, while ru.lua uses Копейщица).
+        self.overrides = [(en, ru) for en, ru in (overrides or []) if en and ru]
+        if self.overrides:
+            wanted = {en.lower() for en, _ru in self.overrides}
+            for key in [k for k in self.exact if k.lower() in wanted]:
+                del self.exact[key]
+            for en, ru in self.overrides:
+                self.exact[en] = ru
         self.exact_lower = {k.lower(): (k, v) for k, v in self.exact.items()}
         self.exact.setdefault("increased", MECHANIC_TERMS["increased"])
         self.exact_lower.setdefault("increased", ("increased", MECHANIC_TERMS["increased"]))

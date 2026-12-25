@@ -6,7 +6,12 @@ import json
 import re
 import urllib.error
 import urllib.request
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
+
+from instructions import DEFAULT_SYSTEM_PROMPT
+
+if TYPE_CHECKING:
+    from ollama import OllamaSession
 
 Progress = Callable[[str], None]
 
@@ -14,6 +19,7 @@ BATCH_CHAR_LIMIT = 1800
 LATIN_RE = re.compile(r"[A-Za-z]")
 CYRILLIC_RE = re.compile(r"[А-Яа-яЁё]")
 NUMBERED_RE = re.compile(r"^\s*\[(\d+)\]\s*(.*)$")
+MARKER_RE = re.compile(r"⟦(/?)(\d+)⟧")
 
 
 def latin_ratio(text: str) -> float:
@@ -70,8 +76,42 @@ def parse_numbered_batch(raw: str, expected: int) -> list[str] | None:
     return ["\n".join(found[i]).strip() for i in range(1, expected + 1)]
 
 
+def markers(text: str) -> list[str]:
+    return [m.group(0) for m in MARKER_RE.finditer(text or "")]
+
+
+def strip_markers(text: str) -> str:
+    return re.sub(r"[ \t]{2,}", " ", MARKER_RE.sub("", text or "")).strip()
+
+
+def fix_markers(source: str, translated: str) -> str:
+    """Keep ⟦n⟧…⟦/n⟧ only when the model returned every source pair exactly once and balanced."""
+    expected = markers(source)
+    if not expected:
+        return strip_markers(translated)
+    got = markers(translated)
+    if sorted(got) != sorted(expected):
+        return strip_markers(translated)
+    open_at: dict[str, int] = {}
+    for m in MARKER_RE.finditer(translated):
+        n = m.group(2)
+        if m.group(1):
+            if n not in open_at or open_at[n] > m.start():
+                return strip_markers(translated)
+        else:
+            open_at[n] = m.start()
+    return translated.strip()
+
+
 class Translator:
-    def __init__(self, config: dict[str, Any], identity: bool = False) -> None:
+    def __init__(
+        self,
+        config: dict[str, Any],
+        identity: bool = False,
+        *,
+        system_prompt: str | None = None,
+        session: "OllamaSession | None" = None,
+    ) -> None:
         self.base_url = str(config.get("base_url") or "http://localhost:11434/v1").rstrip("/")
         self.model = str(config.get("model") or "qwen2.5:14b")
         self.api_key = str(config.get("api_key") or "")
@@ -80,6 +120,8 @@ class Translator:
         temperature = config.get("temperature")
         self.temperature = 0.2 if temperature is None else float(temperature)
         self.identity = identity
+        self.system_prompt = (system_prompt or "").strip() or DEFAULT_SYSTEM_PROMPT
+        self.session = session
 
     def translate_block(self, text: str, terms: list[tuple[str, str]]) -> str:
         if self.identity or not text.strip():
@@ -129,6 +171,8 @@ class Translator:
             "Rules: increased = увеличение; more = больше.\n"
             "Do not add comments. Return only the translation.\n"
         )
+        if "⟦" in text:
+            prompt += "Keep every ⟦n⟧…⟦/n⟧ marker pair around the translation of the same fragment.\n"
         if batch:
             prompt += "Keep the [1], [2], ... numbering. Translate each item separately.\n"
         if glossary and terms:
@@ -144,10 +188,7 @@ class Translator:
             "model": self.model,
             "temperature": self.temperature,
             "messages": [
-                {
-                    "role": "system",
-                    "content": "You are a Path of Exile 2 translator. Follow the glossary exactly.",
-                },
+                {"role": "system", "content": self.system_prompt},
                 {"role": "user", "content": prompt},
             ],
         }
@@ -156,6 +197,8 @@ class Translator:
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
         req = urllib.request.Request(url, data=body, headers=headers, method="POST")
+        if self.session is not None:
+            self.session.ensure()
         try:
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:
                 raw = resp.read().decode("utf-8")
