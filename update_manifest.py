@@ -13,17 +13,31 @@ alphanumeric_pattern = re.compile(r"(\d+)")
 
 
 def _exclude_file(file_patterns: set[str], path: pathlib.Path) -> bool:
-    """Whether to exclude a single file. Supports glob patterns (e.g., '*.scm')."""
-    return any(fnmatch.fnmatch(path.name, pattern) for pattern in file_patterns)
+    """Whether to exclude a single file. Supports glob patterns (e.g., '*.scm').
+
+    Patterns without a slash match the file name. Patterns with a slash match
+    the path from the repository root, so `src/changelog.txt` can be excluded
+    without dropping the real root `changelog.txt`.
+    """
+    posix = path.as_posix()
+    name = path.name
+    for pattern in file_patterns:
+        if "/" in pattern or "\\" in pattern:
+            if fnmatch.fnmatch(posix, pattern.replace("\\", "/")):
+                return True
+        elif fnmatch.fnmatch(name, pattern):
+            return True
+    return False
 
 
 def _exclude_directory(directory_names: set[str], path: pathlib.Path) -> bool:
-    """Whether to exclude a directory. Doesn't consider any files in directories."""
-    return any(
-        len(path.parts) <= 1
-        or all(a == b for a, b in zip(directory.split("/"), path.parts))
-        for directory in directory_names
-    )
+    """Whether a file sits under one of the configured directories or listed paths."""
+    path_parts = path.parts
+    for directory in directory_names:
+        dir_parts = tuple(part for part in directory.replace("\\", "/").split("/") if part)
+        if dir_parts and path_parts[: len(dir_parts)] == dir_parts:
+            return True
+    return False
 
 
 def _parse_list_option(config: configparser.ConfigParser, section: str, option: str) -> set[str]:
