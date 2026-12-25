@@ -387,8 +387,8 @@ class LiveOverlayTests(unittest.TestCase):
             command = spawn.call_args.args[0]
             ext = self.data / "browser_extension"
             self.assertEqual(command[0], browser.path)
-            self.assertIn(f"--load-extension={ext}", command)
-            self.assertIn(f"--user-data-dir={self.data / 'browser_profile'}", command)
+            self.assertIn(f"--load-extension={ext.resolve()}", command)
+            self.assertIn(f"--user-data-dir={(self.data / 'browser_profile').resolve()}", command)
             self.assertEqual(command[-1], f"--app={url}")
             self.assertTrue(payload["overlay"])
             self.assertFalse(payload["has_translation"])

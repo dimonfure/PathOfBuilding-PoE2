@@ -639,7 +639,7 @@ class GuideSyncReviewFixesTests(unittest.TestCase):
         self.assertEqual(code, 0, log)
         stored = self.data / "guides" / "paste-a" / "source.txt"
         self.assertTrue(stored.is_file())
-        self.assertEqual(payload.get("source"), str(stored))
+        self.assertEqual(Path(payload.get("source")).resolve(), stored.resolve())
         shared.write_text("Other guide title\n\nDifferent body.", encoding="utf-8")
         code, payload, log = _cli(self.root, self.data, "add", "--id", "paste-b", "--file", str(shared))
         self.assertEqual(code, 0, log)
