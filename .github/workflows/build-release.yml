@@ -154,9 +154,21 @@ jobs:
           foreach ($asset in $assets) {
             if (-not (Test-Path $asset)) { throw "Missing release asset $asset" }
           }
+          $setupName = "PoB-PoE2-RU-Setup-$tag.exe"
+          $zipName = "PoB-PoE2-RU-portable-$tag.zip"
+          $setupUrl = "https://github.com/dimonfure/RuPathOfBuilding-PoE2/releases/download/$tag/$setupName"
+          $zipUrl = "https://github.com/dimonfure/RuPathOfBuilding-PoE2/releases/download/$tag/$zipName"
+          $notes = @(
+            '**Скачать Path of Building PoE2 (RU)**'
+            ''
+            "- **Установщик для Windows:** [$setupName]($setupUrl)"
+            "- **Портативная версия:** [$zipName]($zipUrl)"
+            ''
+            'Файлы `guide_sync.exe`, `guide_sync.exe.sha256` и архивы Source code нужны программе для обновления внутри приложения. Их не нужно скачивать вручную.'
+          ) -join "`n"
           gh release view $tag --repo "${{ github.repository }}" 2>$null
           if ($LASTEXITCODE -ne 0) {
-            gh release create $tag --repo "${{ github.repository }}" --title "Path of Building PoE2 RU $tag" --notes "Русская сборка Path of Building PoE2 и guide_sync.exe." --latest
+            gh release create $tag --repo "${{ github.repository }}" --title "Path of Building PoE2 RU $tag" --notes $notes --latest
           }
           gh release upload $tag @assets --repo "${{ github.repository }}" --clobber
-          gh release edit $tag --repo "${{ github.repository }}" --latest
+          gh release edit $tag --repo "${{ github.repository }}" --notes $notes --latest

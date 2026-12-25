@@ -51,6 +51,25 @@ function GuideSync.WriteFile(path, data)
 	return true
 end
 
+-- launch:DownloadPage passes { header, body }, not a raw string.
+local function extractBody(resp)
+	if type(resp) == "table" then
+		return resp.body
+	end
+	return resp
+end
+
+local function decodeJson(text)
+	if type(text) ~= "string" or text == "" then
+		return nil
+	end
+	local ok, data = pcall(dkjson.decode, text)
+	if ok then
+		return data
+	end
+	return nil
+end
+
 local cachedRepoRoot
 
 function GuideSync.RepoRoot()
@@ -803,7 +822,7 @@ function GuideSync.FetchOllamaModels(baseUrl, callback)
 			callback(false, detail)
 			return
 		end
-		local data = dkjson.decode(detail or "")
+		local data = decodeJson(detail or "")
 		if type(data) ~= "table" or type(data.models) ~= "table" then
 			callback(false, "Invalid Ollama response")
 			return
@@ -935,8 +954,9 @@ function GuideSync.MaybeUpdateCli(silent, callback)
 		finishCliUpdate(callback, false, "Could not check guide_sync.exe updates")
 		return
 	end
-	launch:DownloadPage(FORK_RELEASES_LATEST, function(body, errMsg)
-		local latest = (not errMsg and body) and dkjson.decode(body) or nil
+	launch:DownloadPage(FORK_RELEASES_LATEST, function(resp, errMsg)
+		local body = extractBody(resp)
+		local latest = (not errMsg and body) and decodeJson(body) or nil
 		local function withRelease(release)
 			if not release then
 				finishCliUpdate(callback, true, silent and "" or "No guide_sync.exe release is published yet")
@@ -948,7 +968,8 @@ function GuideSync.MaybeUpdateCli(silent, callback)
 				finishCliUpdate(callback, true, silent and "" or "Release is missing guide_sync.exe or its SHA-256 file")
 				return
 			end
-			launch:DownloadPage(shaAsset.browser_download_url, function(shaBody, shaErr)
+			launch:DownloadPage(shaAsset.browser_download_url, function(shaResp, shaErr)
+				local shaBody = extractBody(shaResp)
 				if shaErr or not shaBody then
 					finishCliUpdate(callback, silent and true or false, silent and "" or ("Could not download guide_sync.exe.sha256: " .. tostring(shaErr)))
 					return
@@ -965,7 +986,8 @@ function GuideSync.MaybeUpdateCli(silent, callback)
 					finishCliUpdate(callback, true, silent and "" or "guide_sync.exe is already up to date")
 					return
 				end
-				launch:DownloadPage(exeAsset.browser_download_url, function(exeBody, exeErr)
+				launch:DownloadPage(exeAsset.browser_download_url, function(exeResp, exeErr)
+					local exeBody = extractBody(exeResp)
 					if exeErr or not exeBody or exeBody == "" then
 						finishCliUpdate(callback, silent and true or false, silent and "" or ("Could not download guide_sync.exe: " .. tostring(exeErr)))
 						return
@@ -1009,12 +1031,13 @@ function GuideSync.MaybeUpdateCli(silent, callback)
 			withRelease(latest)
 			return
 		end
-		launch:DownloadPage(FORK_RELEASES_LIST, function(listBody, listErr)
+		launch:DownloadPage(FORK_RELEASES_LIST, function(listResp, listErr)
+			local listBody = extractBody(listResp)
 			if listErr then
 				finishCliUpdate(callback, true, silent and "" or ("Could not check GitHub Releases: " .. tostring(listErr or errMsg)))
 				return
 			end
-			local list = listBody and dkjson.decode(listBody) or nil
+			local list = listBody and decodeJson(listBody) or nil
 			withRelease(pickRelease(latest, list))
 		end)
 	end)

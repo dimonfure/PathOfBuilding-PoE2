@@ -22,6 +22,8 @@ local function downloadFileText(source, file)
 		local escapedUrl = source..easy:escape(file)
 		easy:setopt_url(escapedUrl)
 		easy:setopt(curl.OPT_ACCEPT_ENCODING, "")
+		easy:setopt(curl.OPT_FOLLOWLOCATION, 1)
+		easy:setopt(curl.OPT_USERAGENT, "RuPathOfBuilding-PoE2")
 		if connectionProtocol then
 			easy:setopt(curl.OPT_IPRESOLVE, connectionProtocol)
 		end
@@ -58,6 +60,8 @@ local function downloadFile(source, file, outName)
 		local escapedUrl = source..easy:escape(file)
 		easy:setopt_url(escapedUrl)
 		easy:setopt(curl.OPT_ACCEPT_ENCODING, "")
+		easy:setopt(curl.OPT_FOLLOWLOCATION, 1)
+		easy:setopt(curl.OPT_USERAGENT, "RuPathOfBuilding-PoE2")
 		if connectionProtocol then
 			easy:setopt(curl.OPT_IPRESOLVE, connectionProtocol)
 		end
@@ -177,7 +181,7 @@ localPlatform = localPlatform or FORK_PLATFORM
 localSource = forkSourceUrl("default")
 if not localVer or not next(localFiles) then
 	ConPrintf("Update check failed: invalid local manifest")
-	return nil, "Invalid local manifest"
+	return nil, "Локальный манифест повреждён или неполный."
 end
 localSource = localSource:gsub("{branch}", localBranch)
 local installRoot = localManPath and parentDir(localManPath) or (scriptPath .. "/..")
@@ -189,7 +193,7 @@ local remoteSources = { }
 local remoteManText, errMsg = downloadFileText(localSource, "manifest.xml")
 if not remoteManText then
 	ConPrintf("Update check failed: couldn't download version manifest")
-	return nil, "Couldn't download version manifest.\nReason: "..errMsg.."\nCheck your internet connectivity.\nIf you are using a proxy, specify it in Options."
+	return nil, "Не удалось скачать манифест версии.\nПричина: "..tostring(errMsg or "неизвестная ошибка").."\nПроверьте подключение к интернету.\nЕсли вы используете прокси, укажите его в Настройках."
 end
 local remoteManXML = xml.ParseXML(remoteManText)
 local remoteIsFork = false
@@ -223,7 +227,7 @@ if remoteManXML and remoteManXML[1].elem == "PoBVersion" then
 end
 if not remoteVer or not next(remoteSources) or not next(remoteFiles) or not remoteIsFork then
 	ConPrintf("Update check failed: invalid remote manifest")
-	return nil, "Invalid remote manifest"
+	return nil, "Удалённый манифест повреждён или неполный."
 end
 
 -- Build lists of files to be updated or deleted
@@ -337,7 +341,7 @@ for name, zip in pairs(zipFiles) do
 end
 if failedFile then
 	ConPrintf("Update failed: one or more files couldn't be downloaded")
-	return nil, "One or more files couldn't be downloaded.\nCheck your internet connectivity,\nor try again later."
+	return nil, "Не удалось скачать один или несколько файлов.\nПроверьте подключение к интернету\nили повторите попытку позже."
 end
 
 -- Create new manifest. Branch, platform and Source URLs stay on the Russian fork.
