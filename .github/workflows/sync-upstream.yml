@@ -1,0 +1,140 @@
+name: Sync upstream into ru-mod
+on:
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+    inputs:
+      upstream:
+        description: "Источник апстрима PathOfBuildingCommunity/PathOfBuilding-PoE2"
+        required: true
+        type: choice
+        default: latest-stable
+        options:
+          - latest-stable
+          - dev
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout ru-mod
+        uses: actions/checkout@v4
+        with:
+          ref: ru-mod
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Configure git
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Resolve upstream ref
+        id: upstream
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CHOICE: ${{ github.event.inputs.upstream || 'latest-stable' }}
+        run: |
+          set -euo pipefail
+          git remote add upstream https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2.git || true
+          git fetch upstream --tags --force
+          if [ "$CHOICE" = "dev" ]; then
+            git fetch upstream dev
+            echo "ref=upstream/dev" >> "$GITHUB_OUTPUT"
+            echo "label=dev" >> "$GITHUB_OUTPUT"
+          else
+            TAG=$(gh api repos/PathOfBuildingCommunity/PathOfBuilding-PoE2/releases/latest --jq .tag_name)
+            git fetch upstream "refs/tags/${TAG}:refs/tags/${TAG}" || git fetch upstream --tags
+            echo "ref=${TAG}" >> "$GITHUB_OUTPUT"
+            echo "label=${TAG}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Merge upstream
+        id: merge
+        run: |
+          set -euo pipefail
+          REF="${{ steps.upstream.outputs.ref }}"
+          if git merge-base --is-ancestor "$REF" HEAD; then
+            echo "status=up-to-date" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          set +e
+          git merge --no-ff --no-commit "$REF"
+          merge_code=$?
+          set -e
+          if [ "$merge_code" -eq 0 ]; then
+            echo "status=clean" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          mapfile -t conflicts < <(git diff --name-only --diff-filter=U)
+          printf '%s\n' "${conflicts[@]}" > /tmp/conflicts.txt
+          if [ "${#conflicts[@]}" -eq 1 ] && [ "${conflicts[0]}" = "manifest.xml" ]; then
+            git checkout --ours -- manifest.xml
+            git add manifest.xml
+            echo "status=manifest-only" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git merge --abort
+          echo "status=conflict" >> "$GITHUB_OUTPUT"
+          exit 0
+
+      - name: Report translation or Guides conflicts
+        if: steps.merge.outputs.status == 'conflict'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          LABEL="${{ steps.upstream.outputs.label }}"
+          {
+            echo "Автосинхронизация \`ru-mod\` с апстримом \`${LABEL}\` остановлена: есть конфликты, которые нельзя решить автоматически."
+            echo
+            echo "Ветка \`ru-mod\` не изменялась."
+            echo
+            echo "Конфликтующие файлы:"
+            while IFS= read -r file; do
+              [ -n "$file" ] || continue
+              echo "- \`$file\`"
+            done < /tmp/conflicts.txt
+            echo
+            echo "Нужно вручную слить перевод, вкладку «Гайды» и связанные файлы, затем пересобрать \`manifest.xml\` генератором \`update_manifest.py\`."
+          } > /tmp/conflict-body.md
+          TITLE="Конфликт синхронизации ru-mod с ${LABEL}"
+          if gh issue create --title "$TITLE" --body-file /tmp/conflict-body.md; then
+            exit 0
+          fi
+          echo "Issues недоступны, создаём pull request с отчётом."
+          BRANCH="sync-conflict-$(date -u +%Y%m%d%H%M%S)"
+          git checkout -b "$BRANCH"
+          mkdir -p .github
+          cp /tmp/conflict-body.md SYNC-CONFLICT.md
+          git add SYNC-CONFLICT.md
+          git commit -m "docs: list upstream merge conflicts for ru-mod"
+          git push -u origin "$BRANCH"
+          gh pr create --base ru-mod --head "$BRANCH" --title "$TITLE" --body-file /tmp/conflict-body.md
+
+      - name: Rebuild fork manifest and test
+        if: steps.merge.outputs.status == 'clean' || steps.merge.outputs.status == 'manifest-only'
+        run: |
+          set -euo pipefail
+          VERSION=$(git show "${{ steps.upstream.outputs.ref }}:manifest.xml" | python3 -c "import sys,xml.etree.ElementTree as ET; print(ET.fromstring(sys.stdin.read()).find('Version').get('number'))")
+          python3 update_manifest.py --quiet --in-place --set-version "$VERSION"
+          python3 tools/validate_manifest.py
+          python3 tools/guide_sync/tests/test_offline.py
+          python3 tools/guide_sync/tests/test_live_overlay.py
+          python3 tools/guide_sync/tests/test_self_update.py
+          python3 tools/tests/test_manifest.py
+
+      - name: Push ru-mod
+        if: steps.merge.outputs.status == 'clean' || steps.merge.outputs.status == 'manifest-only'
+        run: |
+          set -euo pipefail
+          git add -A
+          if git diff --cached --quiet; then
+            echo "Nothing to commit"
+            exit 0
+          fi
+          git commit -m "chore: merge upstream ${{ steps.upstream.outputs.label }} into ru-mod"
+          git push origin HEAD:ru-mod

@@ -1,0 +1,149 @@
+name: Build Russian PoB release
+on:
+  push:
+    tags:
+      - "*-ru"
+    branches:
+      - ru-mod
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Decide whether this push should build
+        id: gate
+        shell: pwsh
+        run: |
+          $build = $false
+          if ("${{ github.event_name }}" -eq "workflow_dispatch" -or "${{ github.ref_type }}" -eq "tag") {
+            $build = $true
+          } else {
+            $before = "${{ github.event.before }}"
+            if (-not $before -or $before -eq "0000000000000000000000000000000000000000") {
+              $build = $true
+            } else {
+              $changed = git diff --name-only $before HEAD
+              if ($changed -match "^(tools/guide_sync/|installer/|\.github/workflows/build-release\.yml)") {
+                $build = $true
+              }
+            }
+          }
+          echo "build=$build" >> $env:GITHUB_OUTPUT
+          if (-not $build) { Write-Host "No guide_sync/installer changes; skipping release build." }
+
+      - name: Set up Python
+        if: steps.gate.outputs.build == 'true'
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run guide_sync tests
+        if: steps.gate.outputs.build == 'true'
+        shell: pwsh
+        run: |
+          python tools/guide_sync/tests/test_offline.py
+          python tools/guide_sync/tests/test_live_overlay.py
+          python tools/guide_sync/tests/test_self_update.py
+          python tools/tests/test_manifest.py
+
+      - name: Build guide_sync.exe
+        if: steps.gate.outputs.build == 'true'
+        shell: pwsh
+        run: powershell -ExecutionPolicy Bypass -File tools/guide_sync/build_exe.ps1
+
+      - name: Write guide_sync.exe SHA-256
+        if: steps.gate.outputs.build == 'true'
+        shell: pwsh
+        run: |
+          $exe = "tools/guide_sync/guide_sync.exe"
+          if (-not (Test-Path $exe)) { throw "guide_sync.exe was not built" }
+          $hash = (Get-FileHash -Algorithm SHA256 $exe).Hash.ToLowerInvariant()
+          Set-Content -Path "tools/guide_sync/guide_sync.exe.sha256" -Value "$hash  guide_sync.exe" -Encoding ascii
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item $exe dist/guide_sync.exe
+          Copy-Item "tools/guide_sync/guide_sync.exe.sha256" dist/guide_sync.exe.sha256
+
+      - name: Read version
+        if: steps.gate.outputs.build == 'true'
+        id: version
+        shell: pwsh
+        run: |
+          [xml]$manifest = Get-Content -Raw manifest.xml
+          $number = $manifest.PoBVersion.Version.number
+          if (-not $number) { throw "manifest.xml has no version number" }
+          $tag = "${number}-ru"
+          if ("${{ github.ref_type }}" -eq "tag") { $tag = "${{ github.ref_name }}" }
+          echo "number=$number" >> $env:GITHUB_OUTPUT
+          echo "tag=$tag" >> $env:GITHUB_OUTPUT
+
+      - name: Build portable zip
+        if: steps.gate.outputs.build == 'true'
+        shell: pwsh
+        run: |
+          $stage = "dist/portable"
+          if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          robocopy runtime "$stage/runtime" /E /NFL /NDL /NJH /NJS /nc /ns /np | Out-Null
+          if ($LASTEXITCODE -ge 8) { throw "robocopy runtime failed" }
+          robocopy src "$stage/src" /E /XD Export Builds .git /XF Settings.xml HeadlessWrapper.lua LaunchInstall.lua poe_api_response.json luacov.stats.out /NFL /NDL /NJH /NJS /nc /ns /np | Out-Null
+          if ($LASTEXITCODE -ge 8) { throw "robocopy src failed" }
+          robocopy tools/guide_sync "$stage/tools/guide_sync" /E /XD tests __pycache__ browser_extension browser_profile /XF config.json guides.json translation_cache.json .progress.txt .paste.txt sync.log /NFL /NDL /NJH /NJS /nc /ns /np | Out-Null
+          if ($LASTEXITCODE -ge 8) { throw "robocopy guide_sync failed" }
+          Copy-Item manifest.xml, changelog.txt, help.txt, LICENSE.md $stage
+          $zip = "dist/PoB-PoE2-RU-portable-${{ steps.version.outputs.tag }}.zip"
+          if (Test-Path $zip) { Remove-Item $zip }
+          Compress-Archive -Path "$stage/*" -DestinationPath $zip
+
+      - name: Install Inno Setup
+        if: steps.gate.outputs.build == 'true'
+        shell: pwsh
+        run: |
+          $iscc = @(
+            "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+            "$env:ProgramFiles\Inno Setup 6\ISCC.exe"
+          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) {
+            choco install innosetup --yes --no-progress
+            $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          }
+          if (-not (Test-Path $iscc)) { throw "ISCC.exe not found after install" }
+          echo "ISCC=$iscc" >> $env:GITHUB_ENV
+
+      - name: Build installer
+        if: steps.gate.outputs.build == 'true'
+        shell: pwsh
+        run: |
+          & "$env:ISCC" "/DAppVersion=${{ steps.version.outputs.tag }}" "installer/PoB-PoE2-RU.iss"
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
+          $setup = Get-ChildItem "dist/installer/PoB-PoE2-RU-Setup-*.exe" | Select-Object -First 1
+          if (-not $setup) { throw "Installer exe was not produced" }
+          Copy-Item $setup.FullName "dist/$($setup.Name)"
+
+      - name: Publish GitHub Release
+        if: steps.gate.outputs.build == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: pwsh
+        run: |
+          $tag = "${{ steps.version.outputs.tag }}"
+          $assets = @(
+            "dist/guide_sync.exe",
+            "dist/guide_sync.exe.sha256",
+            "dist/PoB-PoE2-RU-portable-${tag}.zip"
+          ) + (Get-ChildItem "dist/PoB-PoE2-RU-Setup-*.exe" | ForEach-Object { $_.FullName })
+          foreach ($asset in $assets) {
+            if (-not (Test-Path $asset)) { throw "Missing release asset $asset" }
+          }
+          gh release view $tag --repo "${{ github.repository }}" 2>$null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $tag --repo "${{ github.repository }}" --title "Path of Building PoE2 RU $tag" --notes "Русская сборка Path of Building PoE2 и guide_sync.exe." --latest
+          }
+          gh release upload $tag @assets --repo "${{ github.repository }}" --clobber
+          gh release edit $tag --repo "${{ github.repository }}" --latest
