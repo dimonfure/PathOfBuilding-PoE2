@@ -94,9 +94,31 @@ scriptPath = scriptPath or scriptFallback or "."
 local runtimePath, runtimeFallback = GetRuntimePath()
 runtimePath = runtimePath or runtimeFallback or scriptPath
 
+-- Russian fork updates always come from dimonfure/PathOfBuilding-PoE2 on ru-mod.
+-- Missing branch/source used to abort with "Invalid local manifest".
+local FORK_BRANCH = "ru-mod"
+local FORK_PLATFORM = "win32"
+local FORK_HOST = "dimonfure/PathOfBuilding-PoE2"
+local function forkSourceUrl(part)
+	if part == "runtime" then
+		return "https://raw.githubusercontent.com/" .. FORK_HOST .. "/{branch}/runtime/"
+	elseif part == "program" or part == "tree" then
+		return "https://raw.githubusercontent.com/" .. FORK_HOST .. "/{branch}/src/"
+	end
+	return "https://raw.githubusercontent.com/" .. FORK_HOST .. "/{branch}/"
+end
+local function isForkUrl(url)
+	return type(url) == "string" and url:find(FORK_HOST, 1, true) ~= nil
+end
+local function parentDir(path)
+	path = (path or ""):gsub("\\", "/")
+	return path:match("^(.*)/[^/]+$") or "."
+end
+
 -- Load and process local manifest
 local localVer
 local localPlatform, localBranch
+local localManPath
 local localFiles = { }
 local function loadLocalManifest()
 	local candidates = {
@@ -114,6 +136,7 @@ local function loadLocalManifest()
 	for _, path in ipairs(candidates) do
 		local xmlData = xml.LoadXMLFile(path)
 		if xmlData then
+			localManPath = path:gsub("\\", "/")
 			return xmlData
 		end
 	end
@@ -148,11 +171,16 @@ if localManXML and localManXML[1].elem == "PoBVersion" then
 		end
 	end
 end
-if not localVer or not localSource or not localBranch or not next(localFiles) then
+-- Recover a usable fork manifest instead of aborting when branch or source was stripped.
+localBranch = FORK_BRANCH
+localPlatform = localPlatform or FORK_PLATFORM
+localSource = forkSourceUrl("default")
+if not localVer or not next(localFiles) then
 	ConPrintf("Update check failed: invalid local manifest")
 	return nil, "Invalid local manifest"
 end
 localSource = localSource:gsub("{branch}", localBranch)
+local installRoot = localManPath and parentDir(localManPath) or (scriptPath .. "/..")
 
 -- Download and process remote manifest
 local remoteVer
@@ -164,16 +192,21 @@ if not remoteManText then
 	return nil, "Couldn't download version manifest.\nReason: "..errMsg.."\nCheck your internet connectivity.\nIf you are using a proxy, specify it in Options."
 end
 local remoteManXML = xml.ParseXML(remoteManText)
+local remoteIsFork = false
 if remoteManXML and remoteManXML[1].elem == "PoBVersion" then
 	for _, node in ipairs(remoteManXML[1]) do
 		if type(node) == "table" then
 			if node.elem == "Version" then
 				remoteVer = node.attrib.number
 			elseif node.elem == "Source" then
+				if isForkUrl(node.attrib.url) then
+					remoteIsFork = true
+				end
 				if not remoteSources[node.attrib.part] then
 					remoteSources[node.attrib.part] = { }
 				end
-				remoteSources[node.attrib.part][node.attrib.platform or "any"] = node.attrib.url
+				-- Keep downloads on the fork even if a remote file still lists upstream URLs.
+				remoteSources[node.attrib.part][node.attrib.platform or "any"] = forkSourceUrl(node.attrib.part)
 			elseif node.elem == "File" then
 				if not node.attrib.platform or node.attrib.platform == localPlatform then
 					local fullPath
@@ -188,7 +221,7 @@ if remoteManXML and remoteManXML[1].elem == "PoBVersion" then
 		end
 	end
 end
-if not remoteVer or not next(remoteSources) or not next(remoteFiles) then
+if not remoteVer or not next(remoteSources) or not next(remoteFiles) or not remoteIsFork then
 	ConPrintf("Update check failed: invalid remote manifest")
 	return nil, "Invalid remote manifest"
 end
@@ -230,10 +263,11 @@ if #updateFiles == 0 and #deleteFiles == 0 then
 end
 
 MakeDir("Update")
+MakeDir(scriptPath.."/Update")
 ConPrintf("Downloading update...")
 
--- Download changelog
-downloadFile(localSource, "changelog.txt", scriptPath.."/changelog.txt")
+-- Download changelog next to the install manifest so About/Update popups can find it.
+downloadFile(localSource, "changelog.txt", installRoot.."/changelog.txt")
 
 -- Download files that need updating
 local failedFile = false
@@ -306,14 +340,13 @@ if failedFile then
 	return nil, "One or more files couldn't be downloaded.\nCheck your internet connectivity,\nor try again later."
 end
 
--- Create new manifest
+-- Create new manifest. Branch, platform and Source URLs stay on the Russian fork.
 localManXML = { elem = "PoBVersion" }
-table.insert(localManXML, { elem = "Version", attrib = { number = remoteVer, platform = localPlatform, branch = localBranch } })
-for part, platforms in pairs(remoteSources) do
-	for platform, url in pairs(platforms) do
-		table.insert(localManXML, { elem = "Source", attrib = { part = part, platform = platform ~= "any" and platform, url = url } })
-	end
-end
+table.insert(localManXML, { elem = "Version", attrib = { number = remoteVer, platform = FORK_PLATFORM, branch = FORK_BRANCH } })
+table.insert(localManXML, { elem = "Source", attrib = { part = "default", url = forkSourceUrl("default") } })
+table.insert(localManXML, { elem = "Source", attrib = { part = "runtime", platform = FORK_PLATFORM, url = forkSourceUrl("runtime") } })
+table.insert(localManXML, { elem = "Source", attrib = { part = "program", url = forkSourceUrl("program") } })
+table.insert(localManXML, { elem = "Source", attrib = { part = "tree", url = forkSourceUrl("tree") } })
 for name, data in pairs(remoteFiles) do
 	table.insert(localManXML, { elem = "File", attrib = { name = data.name, sha1 = data.sha1, part = data.part, platform = data.platform } })
 end 
@@ -342,7 +375,9 @@ end
 for _, data in pairs(deleteFiles) do
 	table.insert(ops, 'delete "'..data.fullPath..'"')
 end
-table.insert(ops, 'move "'..scriptPath..'/Update/manifest.xml" "'..scriptPath..'/manifest.xml"')
+-- Write the new manifest back to the file that was actually loaded (repo/install root).
+local manifestDest = localManPath or (installRoot .. "/manifest.xml")
+table.insert(ops, 'move "'..scriptPath..'/Update/manifest.xml" "'..manifestDest..'"')
 if updateMode == "basic" then
 	-- Update script will need to relaunch the normal environment after updating
 	table.insert(opsRuntime, 'start "'..runtimeExecutable..'"')

@@ -133,12 +133,28 @@ def create_manifest(version: str | None = None, replace: bool = False) -> None:
 
     files.sort(key=lambda attr: (attr["part"], _alphanumeric(attr["name"])))
 
+    required_program = {
+        "Classes/GuidesTab.lua",
+        "Modules/GuideSync.lua",
+        "Modules/L10n.lua",
+        "L10n/ru.lua",
+        "L10n/ru_exact.tsv",
+        "L10n/ru_stats.tsv",
+        "L10n/glyphs.lua",
+        "L10n/guide_translation_instructions.txt",
+        "UpdateCheck.lua",
+        "Launch.lua",
+    }
+    present = {item["name"] for item in files if item["part"] == "program"}
+    missing = sorted(required_program - present)
+    if missing:
+        logging.critical("Manifest is missing required Russian/Guides files: " + ", ".join(missing))
+        raise SystemExit(1)
+
     # The Russian fork updates from ru-mod. Branch and platform must be present or
     # Launch/UpdateCheck treat the file as an invalid local manifest.
-    version_branch = old_version.get("branch") or "ru-mod"
-    if version_branch in ("master", "beta"):
-        version_branch = "ru-mod"
-    version_platform = old_version.get("platform") or "win32"
+    version_branch = "ru-mod"
+    version_platform = "win32"
 
     root = Et.Element("PoBVersion")
     Et.SubElement(

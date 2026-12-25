@@ -277,6 +277,13 @@ function launch:OnSubFinished(id, ...)
 		if self.updateCheckBackground and self.updateAvailable == "none" then
 			self.updateAvailable = nil
 		end
+		-- After a Russian PoB update check, refresh tools/guide_sync/guide_sync.exe from GitHub Releases.
+		if self.localizedBuild and not self.updateErrMsg then
+			local errMsg, guideSync = PLoadModule("Modules/GuideSync")
+			if not errMsg and guideSync and guideSync.MaybeUpdateCli then
+				PCall(guideSync.MaybeUpdateCli, true)
+			end
+		end
 	elseif self.subScripts[id].type == "DOWNLOAD" then
 		local errMsg = PCall(self.subScripts[id].callback, ...)
 		if errMsg then
@@ -391,16 +398,36 @@ function launch:CheckForUpdate(inBackground)
 	if self.updateCheckRunning then
 		return
 	end
-	-- Keep the Russian fork on dimonfure updates; never follow an upstream manifest.
-	if self.localizedBuild and not self.forkUpdateSource then
-		self.updateErrMsg = "Fork update source is missing from the local manifest.\nUpdates are disabled so this build cannot be overwritten by upstream Path of Building."
-		return
+	-- Keep the Russian fork on dimonfure/ru-mod. Repair the local manifest instead of disabling updates.
+	if self.localizedBuild then
+		if self.main and self.main.SetManifestBranch then
+			PCall(self.main.SetManifestBranch, self.main, "ru-mod")
+		end
+		self.versionBranch = "ru-mod"
+		self.versionPlatform = self.versionPlatform or "win32"
+		self.forkUpdateSource = true
 	end
 	self.updateCheckBackground = inBackground
 	self.updateMsg = "Initialising..."
 	self.updateProgress = "Checking..."
 	self.lastUpdateCheck = GetTime()
-	local update = io.open("UpdateCheck.lua", "r")
+	local update
+	local candidates = { "UpdateCheck.lua" }
+	local scriptPath = GetScriptPath and GetScriptPath()
+	if scriptPath then
+		scriptPath = scriptPath:gsub("\\", "/")
+		candidates[#candidates + 1] = scriptPath .. "/UpdateCheck.lua"
+	end
+	for _, path in ipairs(candidates) do
+		update = io.open(path, "r")
+		if update then
+			break
+		end
+	end
+	if not update then
+		self.updateErrMsg = "Couldn't find UpdateCheck.lua"
+		return
+	end
 	local id = LaunchSubScript(update:read("*a"), "GetScriptPath,GetRuntimePath,GetWorkDir,MakeDir", "ConPrintf,UpdateProgress", self.connectionProtocol, self.proxyURL, self.noSSL or false)
 	if id then
 		self.subScripts[id] = {

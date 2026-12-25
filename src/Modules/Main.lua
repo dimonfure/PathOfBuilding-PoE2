@@ -1460,6 +1460,12 @@ function main:FindManifestLocation()
 		candidates[#candidates + 1] = scriptPath .. "/manifest.xml"
 		candidates[#candidates + 1] = scriptPath .. "/../manifest.xml"
 	end
+	local workDir = GetWorkDir and GetWorkDir()
+	if workDir then
+		workDir = workDir:gsub("\\", "/")
+		candidates[#candidates + 1] = workDir .. "/manifest.xml"
+		candidates[#candidates + 1] = workDir .. "/../manifest.xml"
+	end
 	for _, path in ipairs(candidates) do
 		local file = io.open(path, "r")
 		if file then
@@ -1468,6 +1474,24 @@ function main:FindManifestLocation()
 		end
 	end
 	return "manifest.xml"
+end
+
+function main:FindChangelogPath()
+	local candidates = { "changelog.txt", "../changelog.txt" }
+	local scriptPath = GetScriptPath and GetScriptPath()
+	if scriptPath then
+		scriptPath = scriptPath:gsub("\\", "/")
+		candidates[#candidates + 1] = scriptPath .. "/changelog.txt"
+		candidates[#candidates + 1] = scriptPath .. "/../changelog.txt"
+	end
+	for _, path in ipairs(candidates) do
+		local file = io.open(path, "r")
+		if file then
+			file:close()
+			return path
+		end
+	end
+	return launch.devMode and "../changelog.txt" or "changelog.txt"
 end
 
 function main:SetManifestBranch(branchName)
@@ -1481,8 +1505,12 @@ function main:SetManifestBranch(branchName)
 		return
 	end
 	local changed = false
-	local forkHost = "dimonfure/PathOfBuilding-PoE2"
-	local upstreamHost = "PathOfBuildingCommunity/PathOfBuilding-PoE2"
+	local forkSources = {
+		default = "https://raw.githubusercontent.com/dimonfure/PathOfBuilding-PoE2/{branch}/",
+		runtime = "https://raw.githubusercontent.com/dimonfure/PathOfBuilding-PoE2/{branch}/runtime/",
+		program = "https://raw.githubusercontent.com/dimonfure/PathOfBuilding-PoE2/{branch}/src/",
+		tree = "https://raw.githubusercontent.com/dimonfure/PathOfBuilding-PoE2/{branch}/src/",
+	}
 	for _, node in ipairs(localManXML[1]) do
 		if type(node) == "table" then
 			if node.elem == "Version" then
@@ -1495,9 +1523,9 @@ function main:SetManifestBranch(branchName)
 					changed = true
 				end
 			elseif launch.localizedBuild and node.elem == "Source" then
-				local url = node.attrib.url or ""
-				if url:find(upstreamHost, 1, true) then
-					node.attrib.url = url:gsub(upstreamHost, forkHost)
+				local expected = forkSources[node.attrib.part or ""]
+				if expected and node.attrib.url ~= expected then
+					node.attrib.url = expected
 					changed = true
 				end
 			end
@@ -1511,12 +1539,16 @@ function main:SetManifestBranch(branchName)
 			launch.versionPlatform = "win32"
 			launch.forkUpdateSource = true
 		end
+	elseif launch.localizedBuild then
+		launch.versionBranch = "ru-mod"
+		launch.versionPlatform = "win32"
+		launch.forkUpdateSource = true
 	end
 end
 
 function main:OpenUpdatePopup()
 	local changeList = { }
-	local changelogName = launch.devMode and "../changelog.txt" or "changelog.txt"
+	local changelogName = self:FindChangelogPath()
 	local changelogFile = io.open(changelogName, "r")
 	if changelogFile then
 		changelogFile:close()
@@ -1554,7 +1586,7 @@ function main:OpenAboutPopup(helpSectionIndex)
 	local textSize, subTitleSize, titleSize, popupWidth = 16, 20, 24, 810
 	local changeList = { }
 	local changeVersionHeights = { }
-	local changelogName = launch.devMode and "../changelog.txt" or "changelog.txt"
+	local changelogName = self:FindChangelogPath()
 	local changelogFile = io.open(changelogName, "r")
 	if changelogFile then
 		changelogFile:close()
