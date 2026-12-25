@@ -2,7 +2,8 @@
 ; Layout matches the repository and the official PoB install: runtime\ + src\ + tools\guide_sync.
 #define AppName "Path of Building PoE2 (RU)"
 #define AppVersion "0.28.1-ru"
-#define AppExe "runtime\Path{space}of{space}Building-PoE2.exe"
+; Inno treats {space} as a constant. "{{" emits a literal "{", so the installed file stays Path{space}of{space}Building-PoE2.exe.
+#define AppExe "runtime\Path{{space}of{{space}Building-PoE2.exe"
 #define Src ".."
 
 [Setup]
