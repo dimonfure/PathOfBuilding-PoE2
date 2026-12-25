@@ -36,7 +36,9 @@ def _write_root(tmp: Path) -> Path:
     (tmp / "tools" / "guide_sync").mkdir(parents=True)
     shutil.copy(REPO / "src" / "L10n" / "ru_exact.tsv", tmp / "src" / "L10n" / "ru_exact.tsv")
     shutil.copy(REPO / "src" / "L10n" / "ru_stats.tsv", tmp / "src" / "L10n" / "ru_stats.tsv")
-    shutil.copy(PACKAGE / "config.json", tmp / "tools" / "guide_sync" / "config.json")
+    example = PACKAGE / "config.example.json"
+    source_config = example if example.is_file() else PACKAGE / "config.json"
+    shutil.copy(source_config, tmp / "tools" / "guide_sync" / "config.json")
     (tmp / "tools" / "guide_sync" / "translation_cache.json").write_text(
         '{"version": 1, "entries": {}}\n', encoding="utf-8"
     )

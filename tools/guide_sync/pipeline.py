@@ -11,7 +11,7 @@ from cache import TranslationCache
 from detect import detect_site, is_cloudflare_stub, sha256_text
 from dictionary import Dictionary
 from htmlguide import download_images, rewrite_local_images, sanitize_html
-from paths import PACKAGE_DIR, cache_path, guide_dir, l10n_exact, l10n_stats, translator_config
+from paths import cache_path, guide_dir, l10n_exact, l10n_stats, progress_path, translator_config
 from pobcode import convert_planner, convert_planner_url, is_planner_url
 from render import write_guide_html
 from source import SourceError, absolutize_urls, fetch_url_meta, load_source
@@ -31,7 +31,7 @@ def emit_progress(progress: Progress | None, message: str, percent: int) -> None
         progress(message, percent)
     print(line, flush=True)
     try:
-        (PACKAGE_DIR / ".progress.txt").write_text(line, encoding="utf-8")
+        progress_path().write_text(line, encoding="utf-8")
     except OSError:
         pass
 

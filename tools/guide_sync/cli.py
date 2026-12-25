@@ -10,7 +10,7 @@ from pathlib import Path
 from browse import browse_file
 from detect import detect_site
 from pack import export_guide, import_guide
-from paths import guides_config, repo_root
+from paths import guides_config, migrate_legacy_data, repo_root, set_data_dir
 from pipeline import GuardError, check_guide, sync_guide
 from source import SourceError
 from store import SITES, STATUSES, find_guide, load_guides, save_guides
@@ -157,6 +157,7 @@ def cmd_import(args: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="guide_sync", description="Sync and translate PoE 2 guides")
     parser.add_argument("--root", help="Repository root")
+    parser.add_argument("--data-dir", help="Writable directory for guides, config, cache and progress")
     parser.add_argument("--no-translate", action="store_true", help="Update guide_en.html and meta.json only")
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -211,6 +212,10 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.data_dir:
+        set_data_dir(args.data_dir)
+        if args.command != "browse":
+            migrate_legacy_data(repo_root(args.root))
     return args.func(args)
 
 

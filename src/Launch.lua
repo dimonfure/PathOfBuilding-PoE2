@@ -80,9 +80,15 @@ function launch:OnInit()
 			end
 		end
 	end
-	-- A repository manifest without branch/platform is expected for this localised build,
-	-- including when it is launched from src/. Do not enter developer mode in that case.
-	if localManXML and not self.versionBranch and not self.versionPlatform and not self.localizedBuild then
+	if self.localizedBuild then
+		-- Keep this fork on ru-mod even if an older settings save rewrote the branch.
+		if not self.versionBranch or self.versionBranch == "master" or self.versionBranch == "beta" then
+			self.versionBranch = "ru-mod"
+		end
+		if not self.versionPlatform then
+			self.versionPlatform = "win32"
+		end
+	elseif localManXML and not self.versionBranch and not self.versionPlatform then
 		-- Looks like a remote manifest, so we're probably running from a repository
 		-- Enable dev mode to disable updates and set user path to be the script path
 		self.devMode = true
@@ -107,6 +113,28 @@ function launch:OnInit()
 		end
 	end
 
+	if self.localizedBuild and self.main and self.main.SetManifestBranch then
+		-- Repair a manifest that an earlier settings save switched to master/beta.
+		PCall(self.main.SetManifestBranch, self.main, "ru-mod")
+		if self.forkUpdateSource == false then
+			local xml = require("xml")
+			local scriptPath = (GetScriptPath and GetScriptPath() or "."):gsub("\\", "/")
+			local localManXML = xml.LoadXMLFile("manifest.xml")
+				or xml.LoadXMLFile(scriptPath .. "/manifest.xml")
+				or xml.LoadXMLFile("../manifest.xml")
+				or xml.LoadXMLFile(scriptPath .. "/../manifest.xml")
+			if localManXML and localManXML[1] then
+				for _, node in ipairs(localManXML[1]) do
+					if type(node) == "table" and node.elem == "Source" then
+						local url = node.attrib.url or ""
+						if url:find("dimonfure/PathOfBuilding-PoE2", 1, true) then
+							self.forkUpdateSource = true
+						end
+					end
+				end
+			end
+		end
+	end
 	if not self.devMode and not firstRunFile then
 		-- Run a background update check if developer mode is off
 		self:CheckForUpdate(true)
@@ -360,8 +388,12 @@ function launch:ApplyUpdate(mode)
 end
 
 function launch:CheckForUpdate(inBackground)
-	-- Keep the Russian fork on dimonfure updates; block upstream overwrite
-	if self.updateCheckRunning or (self.localizedBuild and not self.forkUpdateSource) then
+	if self.updateCheckRunning then
+		return
+	end
+	-- Keep the Russian fork on dimonfure updates; never follow an upstream manifest.
+	if self.localizedBuild and not self.forkUpdateSource then
+		self.updateErrMsg = "Fork update source is missing from the local manifest.\nUpdates are disabled so this build cannot be overwritten by upstream Path of Building."
 		return
 	end
 	self.updateCheckBackground = inBackground

@@ -98,7 +98,27 @@ runtimePath = runtimePath or runtimeFallback or scriptPath
 local localVer
 local localPlatform, localBranch
 local localFiles = { }
-local localManXML = xml.LoadXMLFile(scriptPath.."/manifest.xml")
+local function loadLocalManifest()
+	local candidates = {
+		scriptPath.."/manifest.xml",
+		scriptPath.."/../manifest.xml",
+		"manifest.xml",
+		"../manifest.xml",
+	}
+	local workDir = GetWorkDir and GetWorkDir()
+	if workDir then
+		workDir = workDir:gsub("\\", "/")
+		candidates[#candidates + 1] = workDir.."/manifest.xml"
+		candidates[#candidates + 1] = workDir.."/../manifest.xml"
+	end
+	for _, path in ipairs(candidates) do
+		local xmlData = xml.LoadXMLFile(path)
+		if xmlData then
+			return xmlData
+		end
+	end
+end
+local localManXML = loadLocalManifest()
 local localSource
 local runtimeExecutable
 if localManXML and localManXML[1].elem == "PoBVersion" then

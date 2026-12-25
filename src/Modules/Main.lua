@@ -1130,10 +1130,12 @@ function main:OpenOptionsPopup(savedState)
 	controls.colorHighlight.tooltipText = "Overrides the default hex colour for highlighting nodes in passive tree search. \nExpected format is 0x000000. " ..
 		"The default value is " .. tostring(defaultColorCodes.HIGHLIGHT:gsub('^(^)', '0')) .."\nIf updating while inside a build, please re-load the build after saving."
 
-	nextRow()
-	controls.betaTest = new("CheckBoxControl"):CheckBoxControl({ "TOPLEFT", controls.sectionAnchor, "TOPLEFT" }, { currentX + defaultLabelPlacementX, currentY, 20 }, "^7Opt-in to weekly beta test builds:", function(state)
-		self.betaTest = state
-	end)
+	if not launch.localizedBuild then
+		nextRow()
+		controls.betaTest = new("CheckBoxControl"):CheckBoxControl({ "TOPLEFT", controls.sectionAnchor, "TOPLEFT" }, { currentX + defaultLabelPlacementX, currentY, 20 }, "^7Opt-in to weekly beta test builds:", function(state)
+			self.betaTest = state
+		end)
+	end
 
 	nextRow()
 	controls.edgeSearchHighlight = new("CheckBoxControl"):CheckBoxControl({ "TOPLEFT", controls.sectionAnchor, "TOPLEFT" }, { currentX + defaultLabelPlacementX, currentY, 20 }, "^7Show search circles at viewport edge", function(state)
@@ -1279,7 +1281,9 @@ function main:OpenOptionsPopup(savedState)
 		controls.disableDevAutoSave.state = self.disableDevAutoSave
 	end
 
-	controls.betaTest.state = self.betaTest
+	if controls.betaTest then
+		controls.betaTest.state = self.betaTest
+	end
 	controls.edgeSearchHighlight.state = self.edgeSearchHighlight
 	controls.titlebarName.state = self.showTitlebarName
 	--controls.showPublicBuilds.state = self.showPublicBuilds
@@ -1314,7 +1318,11 @@ function main:OpenOptionsPopup(savedState)
 			self.modes.LIST:BuildList()
 		end
 		if not launch.devMode then
-			main:SetManifestBranch(self.betaTest and "beta" or "master")
+			if launch.localizedBuild then
+				main:SetManifestBranch("ru-mod")
+			else
+				main:SetManifestBranch(self.betaTest and "beta" or "master")
+			end
 		end
 		SetDPIScaleOverridePercent(self.dpiScaleOverridePercent)
 		main:ClosePopup()
@@ -1410,24 +1418,66 @@ function main:OpenOptionsPopup(savedState)
 	end
 end
 
+function main:FindManifestLocation()
+	local candidates = { "manifest.xml", "../manifest.xml" }
+	local scriptPath = GetScriptPath and GetScriptPath()
+	if scriptPath then
+		scriptPath = scriptPath:gsub("\\", "/")
+		candidates[#candidates + 1] = scriptPath .. "/manifest.xml"
+		candidates[#candidates + 1] = scriptPath .. "/../manifest.xml"
+	end
+	for _, path in ipairs(candidates) do
+		local file = io.open(path, "r")
+		if file then
+			file:close()
+			return path
+		end
+	end
+	return "manifest.xml"
+end
+
 function main:SetManifestBranch(branchName)
 	local xml = require("xml")
-	local manifestLocation = "manifest.xml"
-	local localManXML = xml.LoadXMLFile(manifestLocation)
-	if not localManXML then
-		manifestLocation = "../manifest.xml"
-		localManXML = xml.LoadXMLFile(manifestLocation)
+	if launch.localizedBuild then
+		branchName = "ru-mod"
 	end
-	if localManXML and localManXML[1].elem == "PoBVersion" then
-		for _, node in ipairs(localManXML[1]) do
-			if type(node) == "table" then
-				if node.elem == "Version" then
+	local manifestLocation = self:FindManifestLocation()
+	local localManXML = xml.LoadXMLFile(manifestLocation)
+	if not localManXML or not localManXML[1] or localManXML[1].elem ~= "PoBVersion" then
+		return
+	end
+	local changed = false
+	local forkHost = "dimonfure/PathOfBuilding-PoE2"
+	local upstreamHost = "PathOfBuildingCommunity/PathOfBuilding-PoE2"
+	for _, node in ipairs(localManXML[1]) do
+		if type(node) == "table" then
+			if node.elem == "Version" then
+				if node.attrib.branch ~= branchName then
 					node.attrib.branch = branchName
+					changed = true
+				end
+				if launch.localizedBuild and node.attrib.platform ~= "win32" then
+					node.attrib.platform = "win32"
+					changed = true
+				end
+			elseif launch.localizedBuild and node.elem == "Source" then
+				local url = node.attrib.url or ""
+				if url:find(upstreamHost, 1, true) then
+					node.attrib.url = url:gsub(upstreamHost, forkHost)
+					changed = true
 				end
 			end
 		end
 	end
-	xml.SaveXMLFile(localManXML[1], manifestLocation)
+	-- Saving rewrites the whole manifest. Skip that when the fork branch, platform and URL are already correct.
+	if changed then
+		xml.SaveXMLFile(localManXML[1], manifestLocation)
+		launch.versionBranch = branchName
+		if launch.localizedBuild then
+			launch.versionPlatform = "win32"
+			launch.forkUpdateSource = true
+		end
+	end
 end
 
 function main:OpenUpdatePopup()

@@ -495,7 +495,7 @@ function GuidesTabClass:OpenPackPopup(isExport)
 	end
 	local controls = { }
 	controls.label = new("LabelControl"):LabelControl(nil, { 0, 20, 0, 16 }, isExport and "^7Путь к файлу экспорта (.json или .zip):" or "^7Путь к файлу импорта (.json или .zip):")
-	controls.path = new("EditControl"):EditControl(nil, { 0, 42, 420, 20 }, GuideSync.RepoRoot() .. "/" .. self.selected.id .. ".json", nil, nil, nil, nil)
+	controls.path = new("EditControl"):EditControl(nil, { 0, 42, 420, 20 }, GuideSync.UserDataDir() .. "/" .. self.selected.id .. ".json", nil, nil, nil, nil)
 	controls.ok = new("ButtonControl"):ButtonControl(nil, { -70, 74, 80, 20 }, isExport and "Экспорт" or "Импорт", function()
 		local path = trim(controls.path.buf)
 		main:ClosePopup()
@@ -563,7 +563,7 @@ function GuidesTabClass:SubmitAdd(controls, translateNow)
 		t_insert(addArgs, "--file")
 		t_insert(addArgs, file)
 	else
-		pastedPath = GuideSync.RepoRoot() .. "/tools/guide_sync/.paste.txt"
+		pastedPath = GuideSync.PastePath()
 		GuideSync.WriteFile(pastedPath, text)
 		t_insert(addArgs, "--file")
 		t_insert(addArgs, pastedPath)

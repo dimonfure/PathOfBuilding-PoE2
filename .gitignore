@@ -52,5 +52,19 @@ __pycache__/
 *.pyc
 runtime/SimpleGraphic/Screenshots
 
+# guide_sync user data and caches (live under PoB user path /Guides)
+tools/guide_sync/config.json
+tools/guide_sync/guides.json
+tools/guide_sync/translation_cache.json
+tools/guide_sync/.progress.txt
+tools/guide_sync/.paste.txt
+tools/guide_sync/sync.log
+tools/guide_sync/*.bak
+src/Data/Guides/*
+!src/Data/Guides/.gitkeep
+
+# Local installer output
+/dist/
+
 .emmyrc.json
 .luarc.json

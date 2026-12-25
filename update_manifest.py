@@ -119,8 +119,21 @@ def create_manifest(version: str | None = None, replace: bool = False) -> None:
 
     files.sort(key=lambda attr: (attr["part"], _alphanumeric(attr["name"])))
 
+    # The Russian fork updates from ru-mod. Branch and platform must be present or
+    # Launch/UpdateCheck treat the file as an invalid local manifest.
+    version_branch = old_version.get("branch") or "ru-mod"
+    if version_branch in ("master", "beta"):
+        version_branch = "ru-mod"
+    version_platform = old_version.get("platform") or "win32"
+
     root = Et.Element("PoBVersion")
-    Et.SubElement(root, "Version", number=new_version)
+    Et.SubElement(
+        root,
+        "Version",
+        number=new_version,
+        branch=version_branch,
+        platform=version_platform,
+    )
     for attributes in parts:
         Et.SubElement(root, "Source", attributes)
     for attributes in files:

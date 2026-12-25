@@ -10,8 +10,16 @@ $timeoutMinutes = 30
 $idleHibernateMinutes = 15
 $scriptDir = $PSScriptRoot
 $repoRoot = (Resolve-Path (Join-Path $scriptDir "..\..")).Path
-$logPath = Join-Path $scriptDir "sync.log"
-$configPath = Join-Path $scriptDir "config.json"
+$dataDir = Join-Path ([Environment]::GetFolderPath("MyDocuments")) "Path of Building (PoE2)\Guides"
+New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
+$logPath = Join-Path $dataDir "sync.log"
+$configPath = Join-Path $dataDir "config.json"
+if (-not (Test-Path $configPath)) {
+	$legacyConfig = Join-Path $scriptDir "config.json"
+	$exampleConfig = Join-Path $scriptDir "config.example.json"
+	if (Test-Path $legacyConfig) { $configPath = $legacyConfig }
+	elseif (Test-Path $exampleConfig) { $configPath = $exampleConfig }
+}
 $startedAt = Get-Date
 $deadline = $startedAt.AddMinutes($timeoutMinutes)
 $startedOllama = $false
@@ -56,7 +64,7 @@ function Invoke-GuideSync([string[]]$CliArgs) {
 	$cli = Find-GuideSync
 	$stdout = Join-Path $env:TEMP ("guide_sync_out_{0}.txt" -f [guid]::NewGuid())
 	$stderr = Join-Path $env:TEMP ("guide_sync_err_{0}.txt" -f [guid]::NewGuid())
-	$argList = @($cli.Prefix + @("--root", $repoRoot) + $CliArgs)
+	$argList = @($cli.Prefix + @("--root", $repoRoot, "--data-dir", $dataDir) + $CliArgs)
 	try {
 		$proc = Start-Process -FilePath $cli.File -ArgumentList $argList -WorkingDirectory $scriptDir -RedirectStandardOutput $stdout -RedirectStandardError $stderr -PassThru -NoNewWindow
 		$waited = $proc.WaitForExit((Get-RemainingMs))

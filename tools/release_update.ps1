@@ -60,7 +60,10 @@ from pathlib import Path
 
 root = Path(".").resolve()
 ru_path = root / "src" / "L10n" / "ru.lua"
-cfg_path = root / "tools" / "guide_sync" / "config.json"
+user_cfg = Path.home() / "Documents" / "Path of Building (PoE2)" / "Guides" / "config.json"
+example_cfg = root / "tools" / "guide_sync" / "config.example.json"
+legacy_cfg = root / "tools" / "guide_sync" / "config.json"
+cfg_path = user_cfg if user_cfg.is_file() else (legacy_cfg if legacy_cfg.is_file() else example_cfg)
 text = ru_path.read_text(encoding="utf-8")
 keys = set(re.findall(r'\["((?:\\.|[^"\\])*)"\]\s*=', text))
 tsv = root / "src" / "L10n" / "ru_exact.tsv"
@@ -181,7 +184,13 @@ try {
 }
 finally {
 	if ($startedOllama) {
-		$cfg = Get-Content -Raw (Join-Path $repoRoot "tools\guide_sync\config.json") | ConvertFrom-Json
+		$cfgCandidates = @(
+			(Join-Path ([Environment]::GetFolderPath("MyDocuments")) "Path of Building (PoE2)\Guides\config.json"),
+			(Join-Path $repoRoot "tools\guide_sync\config.json"),
+			(Join-Path $repoRoot "tools\guide_sync\config.example.json")
+		)
+		$cfgFile = $cfgCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+		$cfg = Get-Content -Raw $cfgFile | ConvertFrom-Json
 		$ollama = Get-Command ollama -ErrorAction SilentlyContinue
 		if ($ollama -and $cfg.model) {
 			& $ollama.Source stop $cfg.model | Out-Null

@@ -70,20 +70,98 @@ function GuideSync.RepoRoot()
 	return script:match("^(.*)/[^/]+$") or script
 end
 
+function GuideSync.UserDataDir()
+	local user = main and main.userPath
+	if not user or user == "" then
+		user = slash((GetScriptPath and GetScriptPath()) or ".") .. "/"
+	else
+		user = slash(user)
+	end
+	if user:sub(-1) ~= "/" then
+		user = user .. "/"
+	end
+	return user .. "Guides"
+end
+
+local function copyFileIfMissing(src, dest)
+	if fileExists(dest) or not fileExists(src) then
+		return
+	end
+	local data = GuideSync.ReadFile(src)
+	if data then
+		GuideSync.WriteFile(dest, data)
+	end
+end
+
+local function copyTreeIfMissing(src, dest)
+	if not NewFileSearch then
+		return
+	end
+	MakeDir(dest)
+	local dirs = NewFileSearch(src .. "/*", true)
+	while dirs do
+		local name = dirs:GetFileName()
+		if name ~= "." and name ~= ".." and name ~= ".gitkeep" then
+			copyTreeIfMissing(src .. "/" .. name, dest .. "/" .. name)
+		end
+		if not dirs:NextFile() then
+			break
+		end
+	end
+	local files = NewFileSearch(src .. "/*")
+	while files do
+		local name = files:GetFileName()
+		if name ~= ".gitkeep" then
+			copyFileIfMissing(src .. "/" .. name, dest .. "/" .. name)
+		end
+		if not files:NextFile() then
+			break
+		end
+	end
+end
+
+function GuideSync.EnsureUserData()
+	local dataDir = GuideSync.UserDataDir()
+	MakeDir(dataDir)
+	MakeDir(dataDir .. "/guides")
+	local marker = dataDir .. "/.migrated-from-repo"
+	if fileExists(marker) then
+		return dataDir
+	end
+	local root = GuideSync.RepoRoot()
+	local legacy = root .. "/tools/guide_sync"
+	copyFileIfMissing(legacy .. "/guides.json", dataDir .. "/guides.json")
+	copyFileIfMissing(legacy .. "/config.json", dataDir .. "/config.json")
+	copyFileIfMissing(legacy .. "/translation_cache.json", dataDir .. "/translation_cache.json")
+	copyFileIfMissing(legacy .. "/.progress.txt", dataDir .. "/.progress.txt")
+	copyFileIfMissing(legacy .. "/.paste.txt", dataDir .. "/.paste.txt")
+	copyFileIfMissing(legacy .. "/sync.log", dataDir .. "/sync.log")
+	if not fileExists(dataDir .. "/config.json") then
+		copyFileIfMissing(legacy .. "/config.example.json", dataDir .. "/config.json")
+	end
+	copyTreeIfMissing(root .. "/src/Data/Guides", dataDir .. "/guides")
+	GuideSync.WriteFile(marker, "migrated\n")
+	return dataDir
+end
+
 function GuideSync.GuidesJsonPath()
-	return GuideSync.RepoRoot() .. "/tools/guide_sync/guides.json"
+	return GuideSync.EnsureUserData() .. "/guides.json"
 end
 
 function GuideSync.ConfigPath()
-	return GuideSync.RepoRoot() .. "/tools/guide_sync/config.json"
+	return GuideSync.EnsureUserData() .. "/config.json"
 end
 
 function GuideSync.GuideDir(guideId)
-	return GuideSync.RepoRoot() .. "/src/Data/Guides/" .. guideId
+	return GuideSync.EnsureUserData() .. "/guides/" .. guideId
 end
 
 function GuideSync.ProgressPath()
-	return GuideSync.RepoRoot() .. "/tools/guide_sync/.progress.txt"
+	return GuideSync.EnsureUserData() .. "/.progress.txt"
+end
+
+function GuideSync.PastePath()
+	return GuideSync.EnsureUserData() .. "/.paste.txt"
 end
 
 function GuideSync.LoadJson(path, default)
@@ -353,7 +431,8 @@ function GuideSync.BuildCommand(args)
 		return nil, "Не найден tools/guide_sync или guide_sync.exe"
 	end
 	local root = GuideSync.RepoRoot()
-	local parts = { cli, "--root", quote(root) }
+	local dataDir = GuideSync.EnsureUserData()
+	local parts = { cli, "--root", quote(root), "--data-dir", quote(dataDir) }
 	for _, arg in ipairs(args) do
 		parts[#parts + 1] = quote(arg)
 	end
