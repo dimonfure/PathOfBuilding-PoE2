@@ -1399,14 +1399,14 @@
 	<File name="Modules/ItemSlotHelper.lua" part="program" sha1="72d614f0cdaf15826d86d1096e8121f182142074" />
 	<File name="Modules/ItemTools.lua" part="program" sha1="392c0a4b29ce6089bc140a52a785fb178143373c" />
 	<File name="Modules/L10n.lua" part="program" sha1="5eb06d3d2b9eef3f6f897594ff1830ed1091b035" />
-	<File name="Modules/Main.lua" part="program" sha1="a22b107c5f6c866daa685fbe89de42a3f5a915ba" />
+	<File name="Modules/Main.lua" part="program" sha1="4635b05533b91c52ff52485eb7966bfdacaa3deb" />
 	<File name="Modules/ModParser.lua" part="program" sha1="75f69205e229e04b9965c2b8dafb58f0493798c3" />
 	<File name="Modules/ModTools.lua" part="program" sha1="3a11156039ee5940d68cb3a86faf3b57a78b826b" />
 	<File name="Modules/StatDescriber.lua" part="program" sha1="8ae9c8b55e39698b9a5cd210f6c806d89096a9bf" />
 	<File name="Modules/Utf8Fs.lua" part="program" sha1="2e1553dde677b5cc6ec845754bb620750ff796cc" />
 	<File name="Modules/Utils.lua" part="program" sha1="faa38c133d65764ca355bf9783b93898dda94c38" />
 	<File name="UpdateApply.lua" part="program" sha1="747d1e0687c60bad17fc2e04e6b020679c83a0bc" />
-	<File name="UpdateCheck.lua" part="program" sha1="e60fadb2bf8e580b2f123a09536d526780a5c905" />
+	<File name="UpdateCheck.lua" part="program" sha1="5d5caa432c08c0c011313edb286ab05007403505" />
 	<File name="abseil_dll.dll" part="runtime" runtime="win32" sha1="e9c19e2bce146c5b41f71bb1e367ca055a10a94e" />
 	<File name="concrt140.dll" part="runtime" runtime="win32" sha1="e9999d2d3c0ec93c6dfcbe59f05269fb947f9973" />
 	<File name="d3dcompiler_47.dll" part="runtime" runtime="win32" sha1="27a4eff95e7f4a359718fda7138a528147969b27" />

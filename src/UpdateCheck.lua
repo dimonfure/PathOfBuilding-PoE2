@@ -146,6 +146,8 @@ local function loadLocalManifest()
 	end
 end
 local localManXML = loadLocalManifest()
+-- Root files from the manifest (changelog, help, license) live next to manifest.xml, not in src/.
+local installRoot = localManPath and parentDir(localManPath) or (scriptPath .. "/..")
 local localSource
 local runtimeExecutable
 if localManXML and localManXML[1].elem == "PoBVersion" then
@@ -164,6 +166,8 @@ if localManXML and localManXML[1].elem == "PoBVersion" then
 				node.attrib.name = node.attrib.name:gsub("{space}", " ")
 				if node.attrib.part == "runtime" then
 					fullPath = runtimePath .. "/" .. node.attrib.name
+				elseif node.attrib.part == "default" then
+					fullPath = installRoot .. "/" .. node.attrib.name
 				else
 					fullPath = scriptPath .. "/" .. node.attrib.name
 				end
@@ -184,7 +188,6 @@ if not localVer or not next(localFiles) then
 	return nil, "Локальный манифест повреждён или неполный."
 end
 localSource = localSource:gsub("{branch}", localBranch)
-local installRoot = localManPath and parentDir(localManPath) or (scriptPath .. "/..")
 
 -- Download and process remote manifest
 local remoteVer
@@ -216,6 +219,8 @@ if remoteManXML and remoteManXML[1].elem == "PoBVersion" then
 					local fullPath
 					if node.attrib.part == "runtime" then
 						fullPath = runtimePath .. "/" .. node.attrib.name
+					elseif node.attrib.part == "default" then
+						fullPath = installRoot .. "/" .. node.attrib.name
 					else
 						fullPath = scriptPath .. "/" .. node.attrib.name
 					end
@@ -271,7 +276,32 @@ MakeDir(scriptPath.."/Update")
 ConPrintf("Downloading update...")
 
 -- Download changelog next to the install manifest so About/Update popups can find it.
-downloadFile(localSource, "changelog.txt", installRoot.."/changelog.txt")
+-- Write through a temp file so a failed download cannot wipe the installed notes.
+-- Also refresh src/changelog.txt: older clients open that leftover copy first.
+local function copyFile(fromPath, toPath)
+	local src = io.open(fromPath, "rb")
+	if not src then
+		return false
+	end
+	local data = src:read("*a")
+	src:close()
+	local dst = io.open(toPath, "wb")
+	if not dst then
+		return false
+	end
+	dst:write(data)
+	dst:close()
+	return true
+end
+local changelogTmp = installRoot.."/changelog.txt.tmp"
+if downloadFile(localSource, "changelog.txt", changelogTmp) then
+	copyFile(changelogTmp, installRoot.."/changelog.txt")
+	copyFile(changelogTmp, scriptPath.."/changelog.txt")
+	os.remove(changelogTmp)
+else
+	os.remove(changelogTmp)
+	ConPrintf("Warning: couldn't download changelog.txt")
+end
 
 -- Download files that need updating
 local failedFile = false

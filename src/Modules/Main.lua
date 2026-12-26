@@ -1496,12 +1496,31 @@ function main:FindManifestLocation()
 end
 
 function main:FindChangelogPath()
-	local candidates = { "changelog.txt", "../changelog.txt" }
+	-- Installed builds keep changelog.txt next to manifest.xml. The process cwd is src/,
+	-- so a leftover src/changelog.txt from an earlier update must not win over the root file.
+	local candidates = { }
+	local function add(path)
+		if path then
+			candidates[#candidates + 1] = path
+		end
+	end
 	local scriptPath = GetScriptPath and GetScriptPath()
 	if scriptPath then
 		scriptPath = scriptPath:gsub("\\", "/")
-		candidates[#candidates + 1] = scriptPath .. "/changelog.txt"
-		candidates[#candidates + 1] = scriptPath .. "/../changelog.txt"
+		add(scriptPath .. "/../changelog.txt")
+	end
+	add("../changelog.txt")
+	local workDir = GetWorkDir and GetWorkDir()
+	if workDir then
+		workDir = workDir:gsub("\\", "/")
+		add(workDir .. "/../changelog.txt")
+	end
+	add("changelog.txt")
+	if scriptPath then
+		add(scriptPath .. "/changelog.txt")
+	end
+	if workDir then
+		add(workDir .. "/changelog.txt")
 	end
 	for _, path in ipairs(candidates) do
 		local file = io.open(path, "r")
@@ -1510,7 +1529,7 @@ function main:FindChangelogPath()
 			return path
 		end
 	end
-	return launch.devMode and "../changelog.txt" or "changelog.txt"
+	return launch.devMode and "../changelog.txt" or "../changelog.txt"
 end
 
 function main:SetManifestBranch(branchName)
@@ -1568,6 +1587,20 @@ end
 function main:OpenUpdatePopup()
 	local changeList = { }
 	local changelogName = self:FindChangelogPath()
+	-- Prefer the changelog downloaded with this update; it is not applied until the user clicks Update.
+	local scriptPath = GetScriptPath and GetScriptPath()
+	if scriptPath then
+		local pending = scriptPath:gsub("\\", "/") .. "/Update/changelog.txt"
+		local pendingFile = io.open(pending, "r")
+		if pendingFile then
+			local first = pendingFile:read("*l")
+			pendingFile:close()
+			local pendingVer = first and first:match("^VERSION%[(.+)%]%[(.+)%]$")
+			if pendingVer and pendingVer ~= launch.versionNumber then
+				changelogName = pending
+			end
+		end
+	end
 	local changelogFile = io.open(changelogName, "r")
 	if changelogFile then
 		changelogFile:close()
@@ -1629,6 +1662,23 @@ function main:OpenAboutPopup(helpSectionIndex)
 	local helpSectionHeights = { }
 	do
 		local helpName = launch.devMode and "../help.txt" or "help.txt"
+		if not launch.devMode then
+			local helpCandidates = { "../help.txt", "help.txt" }
+			local helpScriptPath = GetScriptPath and GetScriptPath()
+			if helpScriptPath then
+				helpScriptPath = helpScriptPath:gsub("\\", "/")
+				helpCandidates[#helpCandidates + 1] = helpScriptPath .. "/../help.txt"
+				helpCandidates[#helpCandidates + 1] = helpScriptPath .. "/help.txt"
+			end
+			for _, path in ipairs(helpCandidates) do
+				local candidate = io.open(path, "r")
+				if candidate then
+					candidate:close()
+					helpName = path
+					break
+				end
+			end
+		end
 		local helpFile = io.open(helpName, "r")
 		if helpFile then
 			helpFile:close()
