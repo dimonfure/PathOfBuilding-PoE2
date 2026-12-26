@@ -70,20 +70,25 @@ local function ensureAcp()
 	if acpReady or not ffiOk or not isWindows then
 		return acpReady
 	end
-	pcall(ffi.cdef, [[
-		unsigned int GetACP(void);
-		int MultiByteToWideChar(unsigned int CodePage, unsigned long dwFlags, const char *lpMultiByteStr, int cbMultiByte, wchar_t *lpWideCharStr, int cchWideChar);
-		int WideCharToMultiByte(unsigned int CodePage, unsigned long dwFlags, const wchar_t *lpWideCharStr, int cchWideChar, char *lpMultiByteStr, int cbMultiByte, const char *lpDefaultChar, int *lpUsedDefaultChar);
+	-- Path of Building-PoE2.exe is 32-bit Win32: kernel32 uses __stdcall.
+	-- LuaJIT ignores __stdcall on 64-bit, so the same cdef is safe there.
+	local cdefConv = pcall(ffi.cdef, [[
+		unsigned int __stdcall GetACP(void);
+		int __stdcall MultiByteToWideChar(unsigned int CodePage, unsigned long dwFlags, const char *lpMultiByteStr, int cbMultiByte, wchar_t *lpWideCharStr, int cchWideChar);
+		int __stdcall WideCharToMultiByte(unsigned int CodePage, unsigned long dwFlags, const wchar_t *lpWideCharStr, int cchWideChar, char *lpMultiByteStr, int cbMultiByte, const char *lpDefaultChar, int *lpUsedDefaultChar);
 	]])
-	pcall(ffi.cdef, [[
-		void *CreateFileW(const wchar_t *lpFileName, unsigned long dwDesiredAccess, unsigned long dwShareMode, void *lpSecurityAttributes, unsigned long dwCreationDisposition, unsigned long dwFlagsAndAttributes, void *hTemplateFile);
-		int ReadFile(void *hFile, void *lpBuffer, unsigned long nNumberOfBytesToRead, unsigned long *lpNumberOfBytesRead, void *lpOverlapped);
-		int WriteFile(void *hFile, const void *lpBuffer, unsigned long nNumberOfBytesToWrite, unsigned long *lpNumberOfBytesWritten, void *lpOverlapped);
-		int CloseHandle(void *hObject);
-		int DeleteFileW(const wchar_t *lpFileName);
-		int MoveFileW(const wchar_t *lpExistingFileName, const wchar_t *lpNewFileName);
-		int RemoveDirectoryW(const wchar_t *lpPathName);
+	local cdefIo = pcall(ffi.cdef, [[
+		void * __stdcall CreateFileW(const wchar_t *lpFileName, unsigned long dwDesiredAccess, unsigned long dwShareMode, void *lpSecurityAttributes, unsigned long dwCreationDisposition, unsigned long dwFlagsAndAttributes, void *hTemplateFile);
+		int __stdcall ReadFile(void *hFile, void *lpBuffer, unsigned long nNumberOfBytesToRead, unsigned long *lpNumberOfBytesRead, void *lpOverlapped);
+		int __stdcall WriteFile(void *hFile, const void *lpBuffer, unsigned long nNumberOfBytesToWrite, unsigned long *lpNumberOfBytesWritten, void *lpOverlapped);
+		int __stdcall CloseHandle(void *hObject);
+		int __stdcall DeleteFileW(const wchar_t *lpFileName);
+		int __stdcall MoveFileW(const wchar_t *lpExistingFileName, const wchar_t *lpNewFileName);
+		int __stdcall RemoveDirectoryW(const wchar_t *lpPathName);
 	]])
+	if not cdefConv or not cdefIo then
+		return false
+	end
 	local ok, lib = pcall(ffi.load, "kernel32")
 	if ok then
 		kernel32 = lib
@@ -108,11 +113,13 @@ local function codePage()
 	return (ok and acp) or 0
 end
 
-function Utf8Fs.Utf8ToWide(text)
+local function utf8ToWideImpl(text)
 	if not ffiOk or type(text) ~= "string" then
 		return nil
 	end
-	ensureAcp()
+	if not ensureAcp() then
+		return nil
+	end
 	local CP_UTF8 = 65001
 	local wlen = C().MultiByteToWideChar(CP_UTF8, 0, text, #text, nil, 0)
 	if wlen <= 0 then
@@ -124,11 +131,21 @@ function Utf8Fs.Utf8ToWide(text)
 	return wide, wlen
 end
 
-function Utf8Fs.WideToUtf8(wide, wlen)
+function Utf8Fs.Utf8ToWide(text)
+	local ok, wide, wlen = pcall(utf8ToWideImpl, text)
+	if not ok then
+		return nil
+	end
+	return wide, wlen
+end
+
+local function wideToUtf8Impl(wide, wlen)
 	if not ffiOk or not wide then
 		return nil
 	end
-	ensureAcp()
+	if not ensureAcp() then
+		return nil
+	end
 	local CP_UTF8 = 65001
 	wlen = wlen or -1
 	local len = C().WideCharToMultiByte(CP_UTF8, 0, wide, wlen, nil, 0, nil, nil)
@@ -143,11 +160,21 @@ function Utf8Fs.WideToUtf8(wide, wlen)
 	return ffi.string(buf, len)
 end
 
-local function convertCodePage(text, fromCp, toCp)
+function Utf8Fs.WideToUtf8(wide, wlen)
+	local ok, result = pcall(wideToUtf8Impl, wide, wlen)
+	if not ok then
+		return nil
+	end
+	return result
+end
+
+local function convertCodePageImpl(text, fromCp, toCp)
 	if not ffiOk or type(text) ~= "string" or text == "" then
 		return text
 	end
-	ensureAcp()
+	if not ensureAcp() then
+		return nil
+	end
 	local wlen = C().MultiByteToWideChar(fromCp, 0, text, #text, nil, 0)
 	if wlen <= 0 then
 		return nil
@@ -159,15 +186,27 @@ local function convertCodePage(text, fromCp, toCp)
 		return nil
 	end
 	local out = ffi.new("char[?]", alen + 1)
-	local used = ffi.new("int[1]")
+	-- WideCharToMultiByte rejects a non-NULL lpUsedDefaultChar when CodePage is CP_UTF8.
+	local used
+	if toCp ~= 65001 then
+		used = ffi.new("int[1]")
+	end
 	C().WideCharToMultiByte(toCp, 0, wide, wlen, out, alen, nil, used)
-	if used[0] ~= 0 then
+	if used and used[0] ~= 0 then
 		return nil
 	end
 	return ffi.string(out, alen)
 end
 
-function Utf8Fs.Utf8ToAnsi(text)
+local function convertCodePage(text, fromCp, toCp)
+	local ok, result = pcall(convertCodePageImpl, text, fromCp, toCp)
+	if not ok then
+		return nil
+	end
+	return result
+end
+
+local function utf8ToAnsiImpl(text)
 	if not isWindows or type(text) ~= "string" or text == "" or not hasHighBytes(text) then
 		return text
 	end
@@ -178,7 +217,15 @@ function Utf8Fs.Utf8ToAnsi(text)
 	return convertCodePage(text, 65001, acp) or text
 end
 
-function Utf8Fs.AnsiToUtf8(text)
+function Utf8Fs.Utf8ToAnsi(text)
+	local ok, result = pcall(utf8ToAnsiImpl, text)
+	if ok and type(result) == "string" then
+		return result
+	end
+	return text
+end
+
+local function ansiToUtf8Impl(text)
 	if not isWindows or type(text) ~= "string" or text == "" or not hasHighBytes(text) then
 		return text
 	end
@@ -192,16 +239,36 @@ function Utf8Fs.AnsiToUtf8(text)
 	return convertCodePage(text, acp, 65001) or text
 end
 
-function Utf8Fs.DisplayName(name)
-	return Utf8Fs.AnsiToUtf8(name)
+function Utf8Fs.AnsiToUtf8(text)
+	local ok, result = pcall(ansiToUtf8Impl, text)
+	if ok and type(result) == "string" then
+		return result
+	end
+	return text
 end
 
-function Utf8Fs.NativePath(path)
+function Utf8Fs.DisplayName(name)
+	local ok, result = pcall(Utf8Fs.AnsiToUtf8, name)
+	if ok and result ~= nil then
+		return result
+	end
+	return name
+end
+
+local function nativePathImpl(path)
 	if not isWindows or type(path) ~= "string" then
 		return path
 	end
 	if Utf8Fs.IsValidUtf8(path) then
 		return Utf8Fs.Utf8ToAnsi(path)
+	end
+	return path
+end
+
+function Utf8Fs.NativePath(path)
+	local ok, result = pcall(nativePathImpl, path)
+	if ok and result ~= nil then
+		return result
 	end
 	return path
 end
@@ -347,7 +414,7 @@ local function wideOpen(path, mode)
 	return memoryFile(content)
 end
 
-function Utf8Fs.Open(path, mode)
+local function openImpl(path, mode)
 	local rawOpen = Utf8Fs._rawOpen or io.open
 	local file, err = rawOpen(path, mode)
 	if file then
@@ -369,7 +436,21 @@ function Utf8Fs.Open(path, mode)
 	return nil, err
 end
 
-function Utf8Fs.Remove(path)
+function Utf8Fs.Open(path, mode)
+	local rawOpen = Utf8Fs._rawOpen or io.open
+	local ok, file, err = pcall(openImpl, path, mode)
+	if ok then
+		return file, err
+	end
+	local implErr = file
+	local fallbackOk, fallbackFile, fallbackErr = pcall(rawOpen, path, mode)
+	if fallbackOk and fallbackFile then
+		return fallbackFile, fallbackErr
+	end
+	return nil, implErr or fallbackErr or err
+end
+
+local function removeImpl(path)
 	local rawRemove = Utf8Fs._rawRemove or os.remove
 	local ok, err = rawRemove(path)
 	if ok then
@@ -397,7 +478,21 @@ function Utf8Fs.Remove(path)
 	return ok, err
 end
 
-function Utf8Fs.Rename(src, dst)
+function Utf8Fs.Remove(path)
+	local rawRemove = Utf8Fs._rawRemove or os.remove
+	local ok, result, err = pcall(removeImpl, path)
+	if ok then
+		return result, err
+	end
+	local implErr = result
+	local fallbackOk, fallbackResult, fallbackErr = pcall(rawRemove, path)
+	if fallbackOk and fallbackResult then
+		return fallbackResult, fallbackErr
+	end
+	return nil, implErr or fallbackErr or err
+end
+
+local function renameImpl(src, dst)
 	local rawRename = Utf8Fs._rawRename or os.rename
 	local ok, err = rawRename(src, dst)
 	if ok then
@@ -423,7 +518,21 @@ function Utf8Fs.Rename(src, dst)
 	return ok, err
 end
 
-function Utf8Fs.Exists(path)
+function Utf8Fs.Rename(src, dst)
+	local rawRename = Utf8Fs._rawRename or os.rename
+	local ok, result, err = pcall(renameImpl, src, dst)
+	if ok then
+		return result, err
+	end
+	local implErr = result
+	local fallbackOk, fallbackResult, fallbackErr = pcall(rawRename, src, dst)
+	if fallbackOk and fallbackResult then
+		return fallbackResult, fallbackErr
+	end
+	return nil, implErr or fallbackErr or err
+end
+
+local function existsImpl(path)
 	local file = Utf8Fs.Open(path, "rb")
 	if file then
 		file:close()
@@ -438,17 +547,65 @@ function Utf8Fs.Exists(path)
 	return false
 end
 
-function Utf8Fs.Install()
-	if installed then
-		return
+function Utf8Fs.Exists(path)
+	local ok, result = pcall(existsImpl, path)
+	if ok then
+		return result
 	end
-	installed = true
+	local rawOpen = Utf8Fs._rawOpen or io.open
+	local rawOk, file = pcall(rawOpen, path, "rb")
+	if rawOk and file then
+		pcall(function()
+			file:close()
+		end)
+		return true
+	end
+	if NewFileSearch then
+		local searchOk, handle = pcall(NewFileSearch, path)
+		if searchOk and handle then
+			return true
+		end
+	end
+	return false
+end
+
+-- NewFileSearch returns C++ userdata; assigning methods on it fails.
+-- Proxy methods through __index and translate GetFileName for the UI.
+local function wrapSearchHandle(handle)
+	if not handle then
+		return nil
+	end
+	local proxy = { }
+	return setmetatable(proxy, {
+		__index = function(_, key)
+			if key == "GetFileName" then
+				return function()
+					local name = handle:GetFileName()
+					return Utf8Fs.DisplayName(name)
+				end
+			end
+			local value = handle[key]
+			if type(value) == "function" then
+				return function(_, ...)
+					return value(handle, ...)
+				end
+			end
+			return value
+		end,
+	})
+end
+
+local function installImpl()
 	Utf8Fs._rawOpen = io.open
 	Utf8Fs._rawRemove = os.remove
 	Utf8Fs._rawRename = os.rename
 	if not isWindows then
 		return
 	end
+	ensureAcp()
+	Utf8Fs._rawMakeDir = MakeDir
+	Utf8Fs._rawRemoveDir = RemoveDir
+	Utf8Fs._rawFileSearch = NewFileSearch
 	io.open = function(path, mode)
 		return Utf8Fs.Open(path, mode)
 	end
@@ -465,7 +622,11 @@ function Utf8Fs.Install()
 			if ok then
 				return ok, err
 			end
-			return rawMakeDir(Utf8Fs.NativePath(path))
+			local nativeOk, native = pcall(Utf8Fs.NativePath, path)
+			if nativeOk then
+				return rawMakeDir(native)
+			end
+			return ok, err
 		end
 	end
 	if type(RemoveDir) == "function" then
@@ -475,7 +636,11 @@ function Utf8Fs.Install()
 			if ok then
 				return ok, err
 			end
-			return rawRemoveDir(Utf8Fs.NativePath(path), recurse)
+			local nativeOk, native = pcall(Utf8Fs.NativePath, path)
+			if nativeOk then
+				return rawRemoveDir(native, recurse)
+			end
+			return ok, err
 		end
 	end
 	if type(NewFileSearch) == "function" then
@@ -483,18 +648,47 @@ function Utf8Fs.Install()
 		NewFileSearch = function(pattern, foldersOnly)
 			local handle = rawSearch(pattern, foldersOnly)
 			if not handle and type(pattern) == "string" then
-				handle = rawSearch(Utf8Fs.NativePath(pattern), foldersOnly)
+				local nativeOk, native = pcall(Utf8Fs.NativePath, pattern)
+				if nativeOk then
+					handle = rawSearch(native, foldersOnly)
+				end
 			end
 			if not handle then
 				return nil
 			end
-			local rawGet = handle.GetFileName
-			if type(rawGet) == "function" then
-				handle.GetFileName = function(self)
-					return Utf8Fs.DisplayName(rawGet(self))
-				end
+			local wrapOk, proxy = pcall(wrapSearchHandle, handle)
+			if wrapOk and proxy then
+				return proxy
 			end
 			return handle
+		end
+	end
+end
+
+function Utf8Fs.Install()
+	if installed then
+		return
+	end
+	installed = true
+	local ok = pcall(installImpl)
+	if not ok then
+		if Utf8Fs._rawOpen then
+			io.open = Utf8Fs._rawOpen
+		end
+		if Utf8Fs._rawRemove then
+			os.remove = Utf8Fs._rawRemove
+		end
+		if Utf8Fs._rawRename then
+			os.rename = Utf8Fs._rawRename
+		end
+		if Utf8Fs._rawMakeDir ~= nil then
+			MakeDir = Utf8Fs._rawMakeDir
+		end
+		if Utf8Fs._rawRemoveDir ~= nil then
+			RemoveDir = Utf8Fs._rawRemoveDir
+		end
+		if Utf8Fs._rawFileSearch ~= nil then
+			NewFileSearch = Utf8Fs._rawFileSearch
 		end
 	end
 end
