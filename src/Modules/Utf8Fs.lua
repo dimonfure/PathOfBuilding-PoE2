@@ -2,8 +2,11 @@
 --
 -- Module: Utf8Fs
 -- Windows file helpers for UTF-8 paths and Cyrillic build names.
--- LuaJIT io.open / os.rename / os.remove use ANSI APIs, so UTF-8 paths
--- are converted to the active code page or opened with UTF-16 Win32 calls.
+-- SimpleGraphic (GetUserPath, MakeDir, RemoveDir, NewFileSearch) is already
+-- UTF-8. LuaJIT io.open / os.rename / os.remove still use ANSI CRT APIs, so
+-- UTF-8 paths are converted to the active code page or opened with UTF-16
+-- Win32 calls. NativePath (CP1251) is only for those CRT calls, never for
+-- SimpleGraphic.
 --
 local Utf8Fs = { }
 
@@ -70,8 +73,8 @@ local function ensureAcp()
 	if acpReady or not ffiOk or not isWindows then
 		return acpReady
 	end
-	-- Path of Building-PoE2.exe is 32-bit Win32: kernel32 uses __stdcall.
-	-- LuaJIT ignores __stdcall on 64-bit, so the same cdef is safe there.
+	-- kernel32 is __stdcall on 32-bit Win32. LuaJIT ignores __stdcall on
+	-- 64-bit, so the same cdef is safe for Path of Building-PoE2.exe.
 	local cdefConv = pcall(ffi.cdef, [[
 		unsigned int __stdcall GetACP(void);
 		int __stdcall MultiByteToWideChar(unsigned int CodePage, unsigned long dwFlags, const char *lpMultiByteStr, int cbMultiByte, wchar_t *lpWideCharStr, int cchWideChar);
@@ -425,9 +428,9 @@ local function openImpl(path, mode)
 	end
 	local native = Utf8Fs.NativePath(path)
 	if native ~= path then
-		file, err = rawOpen(native, mode)
-		if file then
-			return file, err
+		local nativeOk, nativeFile, nativeErr = pcall(rawOpen, native, mode)
+		if nativeOk and nativeFile then
+			return nativeFile, nativeErr
 		end
 	end
 	if ffiOk and ensureAcp() and hasHighBytes(path) then
@@ -461,9 +464,9 @@ local function removeImpl(path)
 	end
 	local native = Utf8Fs.NativePath(path)
 	if native ~= path then
-		ok, err = rawRemove(native)
-		if ok then
-			return ok, err
+		local nativeOk, nativeResult, nativeErr = pcall(rawRemove, native)
+		if nativeOk and nativeResult then
+			return nativeResult, nativeErr
 		end
 	end
 	if ffiOk and ensureAcp() then
@@ -503,9 +506,9 @@ local function renameImpl(src, dst)
 	end
 	local nativeSrc, nativeDst = Utf8Fs.NativePath(src), Utf8Fs.NativePath(dst)
 	if nativeSrc ~= src or nativeDst ~= dst then
-		ok, err = rawRename(nativeSrc, nativeDst)
-		if ok then
-			return ok, err
+		local nativeOk, nativeResult, nativeErr = pcall(rawRename, nativeSrc, nativeDst)
+		if nativeOk and nativeResult then
+			return nativeResult, nativeErr
 		end
 	end
 	if ffiOk and ensureAcp() then
@@ -539,8 +542,9 @@ local function existsImpl(path)
 		return true
 	end
 	if NewFileSearch then
-		local native = Utf8Fs.NativePath(path)
-		if NewFileSearch(native) or NewFileSearch(path) then
+		-- SimpleGraphic is UTF-8; never pass NativePath (CP1251) here.
+		local searchOk, handle = pcall(NewFileSearch, path)
+		if searchOk and handle then
 			return true
 		end
 	end
@@ -569,32 +573,6 @@ function Utf8Fs.Exists(path)
 	return false
 end
 
--- NewFileSearch returns C++ userdata; assigning methods on it fails.
--- Proxy methods through __index and translate GetFileName for the UI.
-local function wrapSearchHandle(handle)
-	if not handle then
-		return nil
-	end
-	local proxy = { }
-	return setmetatable(proxy, {
-		__index = function(_, key)
-			if key == "GetFileName" then
-				return function()
-					local name = handle:GetFileName()
-					return Utf8Fs.DisplayName(name)
-				end
-			end
-			local value = handle[key]
-			if type(value) == "function" then
-				return function(_, ...)
-					return value(handle, ...)
-				end
-			end
-			return value
-		end,
-	})
-end
-
 local function installImpl()
 	Utf8Fs._rawOpen = io.open
 	Utf8Fs._rawRemove = os.remove
@@ -603,9 +581,6 @@ local function installImpl()
 		return
 	end
 	ensureAcp()
-	Utf8Fs._rawMakeDir = MakeDir
-	Utf8Fs._rawRemoveDir = RemoveDir
-	Utf8Fs._rawFileSearch = NewFileSearch
 	io.open = function(path, mode)
 		return Utf8Fs.Open(path, mode)
 	end
@@ -614,54 +589,6 @@ local function installImpl()
 	end
 	os.rename = function(src, dst)
 		return Utf8Fs.Rename(src, dst)
-	end
-	if type(MakeDir) == "function" then
-		local rawMakeDir = MakeDir
-		MakeDir = function(path)
-			local ok, err = rawMakeDir(path)
-			if ok then
-				return ok, err
-			end
-			local nativeOk, native = pcall(Utf8Fs.NativePath, path)
-			if nativeOk then
-				return rawMakeDir(native)
-			end
-			return ok, err
-		end
-	end
-	if type(RemoveDir) == "function" then
-		local rawRemoveDir = RemoveDir
-		RemoveDir = function(path, recurse)
-			local ok, err = rawRemoveDir(path, recurse)
-			if ok then
-				return ok, err
-			end
-			local nativeOk, native = pcall(Utf8Fs.NativePath, path)
-			if nativeOk then
-				return rawRemoveDir(native, recurse)
-			end
-			return ok, err
-		end
-	end
-	if type(NewFileSearch) == "function" then
-		local rawSearch = NewFileSearch
-		NewFileSearch = function(pattern, foldersOnly)
-			local handle = rawSearch(pattern, foldersOnly)
-			if not handle and type(pattern) == "string" then
-				local nativeOk, native = pcall(Utf8Fs.NativePath, pattern)
-				if nativeOk then
-					handle = rawSearch(native, foldersOnly)
-				end
-			end
-			if not handle then
-				return nil
-			end
-			local wrapOk, proxy = pcall(wrapSearchHandle, handle)
-			if wrapOk and proxy then
-				return proxy
-			end
-			return handle
-		end
 	end
 end
 
@@ -680,15 +607,6 @@ function Utf8Fs.Install()
 		end
 		if Utf8Fs._rawRename then
 			os.rename = Utf8Fs._rawRename
-		end
-		if Utf8Fs._rawMakeDir ~= nil then
-			MakeDir = Utf8Fs._rawMakeDir
-		end
-		if Utf8Fs._rawRemoveDir ~= nil then
-			RemoveDir = Utf8Fs._rawRemoveDir
-		end
-		if Utf8Fs._rawFileSearch ~= nil then
-			NewFileSearch = Utf8Fs._rawFileSearch
 		end
 	end
 end
