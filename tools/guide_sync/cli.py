@@ -11,7 +11,7 @@ from pathlib import Path
 from browse import browse_file
 from detect import detect_site
 from extension import build_extension
-from launcher import open_live_guide
+from launcher import open_live_guide, run_cdp_watch
 from pack import PackError, export_guide, import_guide
 from self_update import apply_update
 from paths import (
@@ -260,6 +260,11 @@ def cmd_sync(args: argparse.Namespace) -> int:
     return _run_each(args, run, cleanup)
 
 
+def cmd_cdp_watch(args: argparse.Namespace) -> int:
+    """Hold the live-guide CDP session until the browser profile exits. No stdout JSON."""
+    return run_cdp_watch(Path(args.profile_dir), Path(args.ext_dir), int(args.port))
+
+
 def cmd_open(args: argparse.Namespace) -> int:
     """Open a web guide live with the pre-translated overlay. Never starts or calls Ollama."""
     root = repo_root(args.root)
@@ -376,6 +381,12 @@ def build_parser() -> argparse.ArgumentParser:
     open_cmd = sub.add_parser("open", help="Open a web guide live with the RU overlay (no Ollama)")
     open_cmd.add_argument("--id", required=True)
     open_cmd.set_defaults(func=cmd_open)
+
+    watch_cmd = sub.add_parser("cdp-watch", help=argparse.SUPPRESS)
+    watch_cmd.add_argument("--profile-dir", required=True)
+    watch_cmd.add_argument("--ext-dir", required=True)
+    watch_cmd.add_argument("--port", required=True, type=int)
+    watch_cmd.set_defaults(func=cmd_cdp_watch)
 
     browse = sub.add_parser("browse")
     browse.set_defaults(func=cmd_browse)

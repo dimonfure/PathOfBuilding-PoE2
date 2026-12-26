@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import re
+import select
 import shutil
 import socket
 import struct
@@ -23,10 +24,15 @@ from typing import Any
 
 BROWSER_ENV = "GUIDE_SYNC_BROWSER"
 CDP_PORT_FILE = "cdp_port.txt"
+CDP_WATCH_FILE = "cdp_watch.json"
 CDP_WAIT_SECONDS = 10.0
+CDP_WATCH_READY_SECONDS = 20.0
 CDP_POLL_SECONDS = 0.1
+CDP_WATCH_POLL_SECONDS = 0.2
+CDP_WATCH_DEAD_MISSES = 3
 CDP_HTTP_TIMEOUT = 3.0
 CDP_SOCKET_TIMEOUT = 60.0
+WINDOWS_STILL_ACTIVE = 259
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 OVERLAY_SCRIPTS = ("glossary_data.js", "translations_data.js", "content.js")
 DATA_ASSIGN_RE = re.compile(r"^(globalThis\.__POB_RU_(?:GLOSSARY|TRANSLATIONS)\s*=\s*)")
@@ -329,6 +335,12 @@ class CdpSocket:
                 raise CdpError("CDP WebSocket closed")
             self._buf += chunk
 
+    def pump(self) -> None:
+        """Read one pending WebSocket message so Chrome pings stay answered."""
+        opcode, _payload = self.recv_message()
+        if opcode == OPCODE_CLOSE:
+            raise CdpError("CDP WebSocket closed")
+
     def recv_message(self) -> tuple[int, bytes]:
         frames: list[tuple[int, bool, bytes]] = []
         while True:
@@ -585,25 +597,32 @@ def wait_until_guide_document(client: CdpSocket, url: str, *, timeout: float = C
     raise CdpError(f"guide document did not reach {url} (last location.href={last_href!r})")
 
 
-def inject_overlay(ws_url: str, ext_dir: Path, url: str) -> None:
+def inject_overlay_on_client(client: CdpSocket, ext_dir: Path, url: str) -> str:
+    """Register addScript and run the overlay on the current document. Caller keeps the socket."""
     scripts = load_overlay_scripts(ext_dir)
     combined = combined_new_document_script(scripts)
+    client.call("Page.enable", {})
+    wait_until_guide_document(client, url)
+    added = client.call("Page.addScriptToEvaluateOnNewDocument", {"source": combined})
+    identifier = str(added.get("identifier") or "")
+    if not identifier:
+        raise CdpError("Page.addScriptToEvaluateOnNewDocument returned no identifier")
+    for name, source in scripts:
+        result = client.call(
+            "Runtime.evaluate",
+            {"expression": source, "returnByValue": False, "awaitPromise": False},
+        )
+        if result.get("exceptionDetails"):
+            raise CdpError(f"Runtime.evaluate failed for {name}: {result['exceptionDetails']}")
+    if not _evaluate_value(client, "Boolean(window.__pobRuOverlay)"):
+        raise CdpError("overlay script ran, but window.__pobRuOverlay is missing")
+    return identifier
+
+
+def inject_overlay(ws_url: str, ext_dir: Path, url: str) -> None:
     client = connect_cdp(ws_url)
     try:
-        client.call("Page.enable", {})
-        wait_until_guide_document(client, url)
-        added = client.call("Page.addScriptToEvaluateOnNewDocument", {"source": combined})
-        if not added.get("identifier"):
-            raise CdpError("Page.addScriptToEvaluateOnNewDocument returned no identifier")
-        for name, source in scripts:
-            result = client.call(
-                "Runtime.evaluate",
-                {"expression": source, "returnByValue": False, "awaitPromise": False},
-            )
-            if result.get("exceptionDetails"):
-                raise CdpError(f"Runtime.evaluate failed for {name}: {result['exceptionDetails']}")
-        if not _evaluate_value(client, "Boolean(window.__pobRuOverlay)"):
-            raise CdpError("overlay script ran, but window.__pobRuOverlay is missing")
+        inject_overlay_on_client(client, ext_dir, url)
     finally:
         client.close()
 
@@ -613,6 +632,280 @@ def _inject_target(target: dict[str, Any], ext_dir: Path, url: str) -> None:
     if not ws_url:
         raise CdpError("CDP target has no webSocketDebuggerUrl")
     inject_overlay(ws_url, ext_dir, url)
+
+
+def overlay_scripts_stamp(ext_dir: Path) -> str:
+    digest = hashlib.sha1()
+    for name in OVERLAY_SCRIPTS:
+        path = ext_dir / name
+        digest.update(path.read_bytes())
+    return digest.hexdigest()
+
+
+def watch_status_path(profile_dir: Path) -> Path:
+    return profile_dir / CDP_WATCH_FILE
+
+
+def write_watch_status(profile_dir: Path, payload: dict[str, Any]) -> None:
+    profile_dir.mkdir(parents=True, exist_ok=True)
+    path = watch_status_path(profile_dir)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(payload, ensure_ascii=False) + "\n", encoding="utf-8")
+    tmp.replace(path)
+
+
+def read_watch_status(profile_dir: Path) -> dict[str, Any]:
+    path = watch_status_path(profile_dir)
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def process_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    if sys.platform.startswith("win"):
+        import ctypes
+
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.OpenProcess(0x1000, False, int(pid))
+        if not handle:
+            return False
+        exit_code = ctypes.c_ulong()
+        ok = kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code))
+        kernel32.CloseHandle(handle)
+        return bool(ok) and int(exit_code.value) == WINDOWS_STILL_ACTIVE
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
+        state = stat.rsplit(")", 1)[-1].split()[0]
+        if state == "Z":
+            return False
+    except OSError:
+        pass
+    return True
+
+
+def watcher_alive(profile_dir: Path, port: int | None = None) -> bool:
+    status = read_watch_status(profile_dir)
+    try:
+        pid = int(status.get("pid") or 0)
+        saved_port = int(status.get("port") or 0)
+    except (TypeError, ValueError):
+        return False
+    if not process_alive(pid):
+        return False
+    if port is not None and saved_port != port:
+        return False
+    return True
+
+
+def watcher_command(profile_dir: Path, ext_dir: Path, port: int) -> list[str]:
+    if getattr(sys, "frozen", False):
+        command = [sys.executable]
+    else:
+        command = [sys.executable, str(Path(__file__).resolve().parent / "__main__.py")]
+    command.extend(
+        [
+            "cdp-watch",
+            "--profile-dir",
+            str(profile_dir),
+            "--ext-dir",
+            str(ext_dir),
+            "--port",
+            str(int(port)),
+        ]
+    )
+    return command
+
+
+def spawn_watcher(command: list[str]) -> subprocess.Popen:
+    return spawn_detached(command)
+
+
+def _http_page_url(url: str) -> bool:
+    return url.startswith(("http://", "https://"))
+
+
+def _pump_held(held: dict[str, CdpSocket], timeout: float) -> None:
+    if not held:
+        time.sleep(timeout)
+        return
+    sockets = [client.sock for client in held.values()]
+    try:
+        readable, _, _ = select.select(sockets, [], [], timeout)
+    except (OSError, ValueError):
+        readable = []
+    by_sock = {client.sock: target_id for target_id, client in held.items()}
+    dead: list[str] = []
+    for sock in readable:
+        target_id = by_sock.get(sock)
+        if not target_id:
+            continue
+        client = held.get(target_id)
+        if client is None:
+            continue
+        try:
+            client.pump()
+        except (CdpError, OSError, TimeoutError):
+            dead.append(target_id)
+    for target_id in dead:
+        client = held.pop(target_id, None)
+        if client is not None:
+            client.close()
+
+
+def run_cdp_watch(profile_dir: Path, ext_dir: Path, port: int) -> int:
+    """Hold CDP sessions so addScript survives reloads until this browser profile exits."""
+    profile_dir = Path(profile_dir)
+    ext_dir = Path(ext_dir)
+    held: dict[str, CdpSocket] = {}
+    injected_stamp = ""
+    dead_misses = 0
+    write_watch_status(
+        profile_dir,
+        {"pid": os.getpid(), "port": int(port), "overlay": False, "targets": {}, "running": True},
+    )
+    try:
+        while True:
+            if cdp_endpoint_alive(port):
+                dead_misses = 0
+            else:
+                dead_misses += 1
+                if dead_misses >= CDP_WATCH_DEAD_MISSES:
+                    break
+                _pump_held(held, CDP_WATCH_POLL_SECONDS)
+                continue
+            try:
+                stamp = overlay_scripts_stamp(ext_dir)
+            except OSError as exc:
+                write_watch_status(
+                    profile_dir,
+                    {
+                        "pid": os.getpid(),
+                        "port": int(port),
+                        "overlay": False,
+                        "targets": {},
+                        "running": True,
+                        "error": f"overlay scripts unreadable: {exc}",
+                    },
+                )
+                _pump_held(held, CDP_WATCH_POLL_SECONDS)
+                continue
+            refresh = stamp != injected_stamp
+            try:
+                pages = _page_targets(list_cdp_targets(port))
+            except CdpError:
+                _pump_held(held, CDP_WATCH_POLL_SECONDS)
+                continue
+            live_ids = {str(page.get("id") or "") for page in pages if page.get("id")}
+            targets_status: dict[str, Any] = {}
+            for page in pages:
+                target_id = str(page.get("id") or "")
+                url = str(page.get("url") or "")
+                ws_url = str(page.get("webSocketDebuggerUrl") or "")
+                if not target_id or not ws_url or not _http_page_url(url):
+                    continue
+                client = held.get(target_id)
+                if client is not None and not refresh:
+                    try:
+                        if _evaluate_value(client, "Boolean(window.__pobRuOverlay)"):
+                            targets_status[target_id] = {"overlay": True, "url": url}
+                            continue
+                        inject_overlay_on_client(client, ext_dir, url)
+                        targets_status[target_id] = {"overlay": True, "url": url}
+                        continue
+                    except (CdpError, OSError, TimeoutError) as exc:
+                        client.close()
+                        held.pop(target_id, None)
+                        targets_status[target_id] = {"overlay": False, "url": url, "error": str(exc)}
+                if client is not None and refresh:
+                    try:
+                        inject_overlay_on_client(client, ext_dir, url)
+                        targets_status[target_id] = {"overlay": True, "url": url}
+                        continue
+                    except (CdpError, OSError, TimeoutError) as exc:
+                        client.close()
+                        held.pop(target_id, None)
+                        targets_status[target_id] = {"overlay": False, "url": url, "error": str(exc)}
+                try:
+                    client = connect_cdp(ws_url)
+                    inject_overlay_on_client(client, ext_dir, url)
+                    held[target_id] = client
+                    targets_status[target_id] = {"overlay": True, "url": url}
+                except (CdpError, OSError, TimeoutError) as exc:
+                    if client is not None:
+                        try:
+                            client.close()
+                        except OSError:
+                            pass
+                    held.pop(target_id, None)
+                    targets_status[target_id] = {"overlay": False, "url": url, "error": str(exc)}
+            for target_id in list(held):
+                if target_id not in live_ids:
+                    held.pop(target_id).close()
+            injected_stamp = stamp
+            write_watch_status(
+                profile_dir,
+                {
+                    "pid": os.getpid(),
+                    "port": int(port),
+                    "overlay": any(item.get("overlay") for item in targets_status.values()),
+                    "targets": targets_status,
+                    "running": True,
+                },
+            )
+            _pump_held(held, CDP_WATCH_POLL_SECONDS)
+        return 0
+    finally:
+        for client in held.values():
+            client.close()
+        write_watch_status(
+            profile_dir,
+            {"pid": os.getpid(), "port": int(port), "overlay": False, "targets": {}, "running": False},
+        )
+
+
+def wait_for_watcher_overlay(profile_dir: Path, target_id: str, *, timeout: float = CDP_WATCH_READY_SECONDS) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        status = read_watch_status(profile_dir)
+        try:
+            pid = int(status.get("pid") or 0)
+        except (TypeError, ValueError):
+            pid = 0
+        if process_alive(pid):
+            targets = status.get("targets") if isinstance(status.get("targets"), dict) else {}
+            info = targets.get(target_id) if isinstance(targets, dict) else None
+            if isinstance(info, dict) and info.get("overlay"):
+                return True
+            if not target_id:
+                return False
+        time.sleep(CDP_POLL_SECONDS)
+    return False
+
+
+def ensure_cdp_watcher(profile_dir: Path, ext_dir: Path, port: int) -> int:
+    if watcher_alive(profile_dir, port) and cdp_endpoint_alive(port):
+        try:
+            return int(read_watch_status(profile_dir).get("pid") or 0)
+        except (TypeError, ValueError):
+            pass
+    spawn_watcher(watcher_command(profile_dir, ext_dir, port))
+    deadline = time.monotonic() + CDP_WAIT_SECONDS
+    while time.monotonic() < deadline:
+        if watcher_alive(profile_dir, port):
+            try:
+                return int(read_watch_status(profile_dir).get("pid") or 0)
+            except (TypeError, ValueError):
+                return 0
+        time.sleep(CDP_POLL_SECONDS)
+    raise CdpError("CDP watcher did not start")
 
 
 def open_live_guide(url: str, ext_dir: Path, profile_dir: Path) -> dict:
@@ -638,8 +931,27 @@ def open_live_guide(url: str, ext_dir: Path, profile_dir: Path) -> dict:
         save_cdp_port(profile_dir, port)
         spawn_detached(browser_command(browser, url, profile_dir, port))
         target = wait_for_page_target(port, url)
+    target_id = str(target.get("id") or "")
+    if not target_id:
+        return {
+            "overlay": False,
+            "overlay_method": "cdp",
+            "browser": browser.path,
+            "browser_kind": browser.kind,
+            "cdp_port": port,
+            "reused_browser": reused,
+            "warning": "guide opened, but overlay inject failed: CDP target has no id",
+        }
     try:
-        _inject_target(target, ext_dir, url)
+        watcher_pid = ensure_cdp_watcher(profile_dir, ext_dir, port)
+        if not wait_for_watcher_overlay(profile_dir, target_id):
+            status = read_watch_status(profile_dir)
+            detail = ""
+            targets = status.get("targets") if isinstance(status.get("targets"), dict) else {}
+            info = targets.get(target_id) if isinstance(targets, dict) else None
+            if isinstance(info, dict) and info.get("error"):
+                detail = f": {info['error']}"
+            raise CdpError(f"overlay watcher did not confirm inject{detail}")
     except (CdpError, OSError) as exc:
         return {
             "overlay": False,
@@ -657,4 +969,5 @@ def open_live_guide(url: str, ext_dir: Path, profile_dir: Path) -> dict:
         "browser_kind": browser.kind,
         "cdp_port": port,
         "reused_browser": reused,
+        "watcher_pid": watcher_pid,
     }

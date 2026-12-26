@@ -6,12 +6,15 @@ import base64
 import hashlib
 import io
 import json
+import os
 import shutil
+import signal
 import socket
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.request
 from contextlib import redirect_stderr, redirect_stdout
@@ -266,6 +269,9 @@ class _FakeCdpBrowser:
         self._sock: socket.socket | None = None
         self._thread: threading.Thread | None = None
         self._alive = False
+        self._lock = threading.Lock()
+        self.add_script_live: dict[str, int] = {}
+        self.overlay_live: dict[str, bool] = {}
         self._targets = [
             {
                 "id": "page-1",
@@ -305,6 +311,12 @@ class _FakeCdpBrowser:
             except OSError:
                 pass
 
+    def reload_page(self, target_id: str = "page-1") -> None:
+        """Drop the current document. Overlay survives only while addScript is still registered."""
+        with self._lock:
+            registered = self.add_script_live.get(target_id, 0) > 0
+            self.overlay_live[target_id] = registered
+
     def _serve(self) -> None:
         assert self._sock is not None
         while self._alive:
@@ -323,7 +335,7 @@ class _FakeCdpBrowser:
             method = parts[0] if parts else "GET"
             path = parts[1] if len(parts) > 1 else "/"
             if "upgrade: websocket" in head.lower():
-                self._websocket(conn, head)
+                self._websocket(conn, head, path)
                 return
             body = b""
             status = "200 OK"
@@ -361,7 +373,14 @@ class _FakeCdpBrowser:
                 + body
             )
 
-    def _websocket(self, conn: socket.socket, head: str) -> None:
+    def _target_id_from_path(self, path: str) -> str:
+        marker = "/devtools/page/"
+        if marker in path:
+            return path.split(marker, 1)[1].split("?", 1)[0] or "page-1"
+        return "page-1"
+
+    def _websocket(self, conn: socket.socket, head: str, path: str = "") -> None:
+        target_id = self._target_id_from_path(path)
         key = ""
         for line in head.split("\r\n"):
             if line.lower().startswith("sec-websocket-key:"):
@@ -375,29 +394,44 @@ class _FakeCdpBrowser:
                 "\r\n"
             ).encode("ascii")
         )
-        while True:
-            try:
-                opcode, payload = _read_client_message(conn)
-            except (ConnectionError, OSError, launcher.CdpError):
-                return
-            if opcode == launcher.OPCODE_CLOSE:
-                return
-            message = json.loads(payload.decode("utf-8"))
-            method = str(message.get("method") or "")
-            self.methods.append(method)
-            result: dict = {}
-            if method == "Page.addScriptToEvaluateOnNewDocument":
-                result = {"identifier": "script-1"}
-            elif method == "Runtime.evaluate":
-                expression = str((message.get("params") or {}).get("expression") or "")
-                if expression == "location.href":
-                    result = {"result": {"type": "string", "value": self.url}}
-                elif expression == "Boolean(window.__pobRuOverlay)":
-                    result = {"result": {"type": "boolean", "value": True}}
-                else:
-                    result = {"result": {"type": "undefined"}}
-            reply = json.dumps({"id": message.get("id"), "result": result}).encode("utf-8")
-            conn.sendall(_server_ws_frame(reply))
+        registered_here = False
+        try:
+            while True:
+                try:
+                    opcode, payload = _read_client_message(conn)
+                except (ConnectionError, OSError, launcher.CdpError):
+                    return
+                if opcode == launcher.OPCODE_CLOSE:
+                    return
+                message = json.loads(payload.decode("utf-8"))
+                method = str(message.get("method") or "")
+                self.methods.append(method)
+                result: dict = {}
+                if method == "Page.addScriptToEvaluateOnNewDocument":
+                    result = {"identifier": "script-1"}
+                    with self._lock:
+                        self.add_script_live[target_id] = self.add_script_live.get(target_id, 0) + 1
+                    registered_here = True
+                elif method == "Runtime.evaluate":
+                    expression = str((message.get("params") or {}).get("expression") or "")
+                    if expression == "location.href":
+                        result = {"result": {"type": "string", "value": self.url}}
+                    elif expression == "Boolean(window.__pobRuOverlay)":
+                        with self._lock:
+                            value = bool(self.overlay_live.get(target_id))
+                        result = {"result": {"type": "boolean", "value": value}}
+                    else:
+                        if "content.js" in expression or "__pobRuOverlay" in expression or "POB_RU" in expression:
+                            with self._lock:
+                                self.overlay_live[target_id] = True
+                        result = {"result": {"type": "undefined"}}
+                reply = json.dumps({"id": message.get("id"), "result": result}).encode("utf-8")
+                conn.sendall(_server_ws_frame(reply))
+        finally:
+            if registered_here:
+                with self._lock:
+                    left = self.add_script_live.get(target_id, 1) - 1
+                    self.add_script_live[target_id] = max(0, left)
 
 
 class LiveOverlayTests(unittest.TestCase):
@@ -409,14 +443,36 @@ class LiveOverlayTests(unittest.TestCase):
         self.data.mkdir()
         self._old_progress = pipeline.progress_path
         pipeline.progress_path = lambda: tmp / ".progress.txt"
+        self._watch_profiles: list[Path] = []
         _FakeOllama.requests = []
         _FakeOllama.fail_chat = False
         _FakeOllama.page = LEXICAL_PAGE
 
     def tearDown(self) -> None:
+        for profile in self._watch_profiles:
+            self._stop_watcher(profile)
         pipeline.progress_path = self._old_progress
         set_data_dir(None)
         self._tmp.cleanup()
+
+    def _stop_watcher(self, profile: Path) -> None:
+        status = launcher.read_watch_status(profile)
+        try:
+            pid = int(status.get("pid") or 0)
+        except (TypeError, ValueError):
+            pid = 0
+        if pid and pid != os.getpid() and launcher.process_alive(pid):
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except OSError:
+                return
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline and launcher.process_alive(pid):
+                time.sleep(0.05)
+            try:
+                os.waitpid(pid, os.WNOHANG)
+            except OSError:
+                pass
 
     def _server(self) -> tuple[ThreadingHTTPServer, str]:
         server = ThreadingHTTPServer(("127.0.0.1", 0), _FakeOllama)
@@ -733,20 +789,29 @@ class LiveOverlayTests(unittest.TestCase):
         def forbidden(*_args, **_kwargs):
             raise AssertionError("open must not contact Ollama")
 
+        original_spawn = launcher.spawn_detached
+        profile = (self.data / "browser_profile").resolve()
+        self._watch_profiles.append(profile)
+
         def spawn(command):
+            if "cdp-watch" in command:
+                return original_spawn(command)
             fake.start_from_command(command)
             return mock.Mock()
 
         with mock.patch.object(launcher, "find_browser", return_value=browser), \
                 mock.patch.object(launcher, "spawn_detached", side_effect=spawn) as spawned, \
                 mock.patch.object(OllamaSession, "ensure", side_effect=forbidden), \
-                mock.patch.object(OllamaSession, "unload", side_effect=forbidden), \
-                mock.patch.object(ollama.subprocess, "Popen", side_effect=forbidden):
+                mock.patch.object(OllamaSession, "unload", side_effect=forbidden):
             code, payload, log = _cli(self.root, self.data, "open", "--id", "ice")
             self.assertEqual(code, 0, log)
-            command = spawned.call_args.args[0]
+            browser_commands = [call.args[0] for call in spawned.call_args_list if call.args and call.args[0] and call.args[0][0] == browser.path]
+            self.assertTrue(browser_commands, spawned.call_args_list)
+            command = browser_commands[0]
             ext = self.data / "browser_extension"
             self.assertEqual(command[0], browser.path)
+            first_watcher = payload.get("watcher_pid")
+            self.assertTrue(first_watcher, payload)
             self.assertNotIn("--load-extension", " ".join(command))
             self.assertIn(f"--user-data-dir={(self.data / 'browser_profile').resolve()}", command)
             self.assertTrue(any(arg.startswith("--remote-debugging-port=") for arg in command))
@@ -768,6 +833,8 @@ class LiveOverlayTests(unittest.TestCase):
             spawned.assert_not_called()
             self.assertEqual(_js_payload(ext / TRANSLATIONS_JS, "__POB_RU_TRANSLATIONS")["defaultMode"], "en")
             self.assertGreaterEqual(fake.new_tabs, 1)
+            self.assertTrue(launcher.watcher_alive(profile), "second open must reuse the live watcher")
+            self.assertEqual(payload.get("watcher_pid"), first_watcher)
 
         save_guides(self.data / "guides.json", [{"id": "local", "site": "other", "source": "C:/g.html", "status": "active"}])
         code, payload, _log = _cli(self.root, self.data, "open", "--id", "local")
@@ -1047,6 +1114,173 @@ function load(ctx) {
         )
         self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
         self.assertEqual(json.loads(out.stdout)["hosts"], 1)
+
+    def _write_overlay_ext(self, ext: Path) -> None:
+        ext.mkdir(parents=True, exist_ok=True)
+        (ext / "glossary_data.js").write_text('globalThis.__POB_RU_GLOSSARY = {"exact":{},"stats":{}};\n', encoding="utf-8")
+        (ext / "translations_data.js").write_text(
+            'globalThis.__POB_RU_TRANSLATIONS = {"entries":{"hello world.":"привет мир."},"defaultMode":"ru","stamp":"t"};\n',
+            encoding="utf-8",
+        )
+        shutil.copy(PACKAGE / "extension" / "content.js", ext / "content.js")
+
+    def test_add_script_survives_reload_while_watcher_holds_session(self) -> None:
+        url = "https://example.com/guide"
+        fake = _FakeCdpBrowser(url)
+        self.addCleanup(fake.close)
+        port = launcher.free_local_port()
+        fake.start(port)
+        profile = Path(self._tmp.name) / "watch-profile"
+        ext = Path(self._tmp.name) / "watch-ext"
+        profile.mkdir()
+        self._write_overlay_ext(ext)
+        self._watch_profiles.append(profile)
+        launcher.save_cdp_port(profile, port)
+        worker = launcher.spawn_watcher(launcher.watcher_command(profile, ext, port))
+        self.addCleanup(lambda: worker.poll() is None and worker.terminate())
+        self.assertTrue(launcher.wait_for_watcher_overlay(profile, "page-1", timeout=8), launcher.read_watch_status(profile))
+        self.assertTrue(fake.overlay_live.get("page-1"))
+        self.assertGreater(fake.add_script_live.get("page-1", 0), 0)
+        fake.reload_page("page-1")
+        self.assertTrue(fake.overlay_live.get("page-1"), "reload must keep overlay while watcher holds addScript")
+        fake.close()
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline and worker.poll() is None:
+            time.sleep(0.05)
+        self.assertIsNotNone(worker.poll(), "watcher must exit after the browser CDP endpoint dies")
+        self.assertFalse(launcher.read_watch_status(profile).get("running"))
+
+    def test_reload_loses_overlay_after_cdp_socket_closes(self) -> None:
+        url = "https://example.com/guide"
+        fake = _FakeCdpBrowser(url)
+        self.addCleanup(fake.close)
+        port = launcher.free_local_port()
+        fake.start(port)
+        ext = Path(self._tmp.name) / "closed-ext"
+        self._write_overlay_ext(ext)
+        target = fake._targets[0]
+        launcher.inject_overlay(str(target["webSocketDebuggerUrl"]), ext, url)
+        self.assertTrue(fake.overlay_live.get("page-1"))
+        self.assertEqual(fake.add_script_live.get("page-1", 0), 0)
+        fake.reload_page("page-1")
+        self.assertFalse(fake.overlay_live.get("page-1"))
+
+    @unittest.skipUnless(
+        shutil.which("google-chrome") or shutil.which("google-chrome-stable") or shutil.which("chromium"),
+        "Chrome is not installed",
+    )
+    def test_live_headless_chrome_reload_keeps_overlay(self) -> None:
+        class _Page(BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args) -> None:  # noqa: A003
+                return
+
+            def do_GET(self) -> None:  # noqa: N802
+                body = b"<!DOCTYPE html><html><body><p>Hello world.</p></body></html>"
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), _Page)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        host, port = server.server_address[:2]
+        url = f"http://{host}:{port}/guide"
+        ext = Path(self._tmp.name) / "live-ext"
+        profile = Path(self._tmp.name) / "live-profile"
+        self._write_overlay_ext(ext)
+        profile.mkdir()
+        self._watch_profiles.append(profile)
+        chrome = shutil.which("google-chrome") or shutil.which("google-chrome-stable") or shutil.which("chromium")
+        browser = launcher.Browser(str(chrome), "chrome")
+        original_spawn = launcher.spawn_detached
+        chrome_proc: dict[str, subprocess.Popen] = {}
+
+        def spawn(command: list[str]) -> subprocess.Popen:
+            if "cdp-watch" in command:
+                return original_spawn(command)
+            headed = [command[0], "--headless=new", "--disable-gpu", "--no-sandbox", *command[1:]]
+            proc = original_spawn(headed)
+            chrome_proc["proc"] = proc
+            return proc
+
+        with mock.patch.object(launcher, "find_browser", return_value=browser), mock.patch.object(
+            launcher, "spawn_detached", side_effect=spawn
+        ):
+            launched = launcher.open_live_guide(url, ext, profile)
+        self.assertTrue(launched.get("overlay"), launched)
+        debug_port = int(launched["cdp_port"])
+
+        def probe() -> dict:
+            target = launcher.wait_for_page_target(debug_port, url, timeout=10)
+            client = launcher.connect_cdp(str(target["webSocketDebuggerUrl"]))
+            try:
+                overlay = launcher._evaluate_value(client, "Boolean(window.__pobRuOverlay)")
+                hosts = launcher._evaluate_value(client, "document.querySelectorAll('pob-ru-overlay-host').length")
+                text = launcher._evaluate_value(client, "document.body && document.body.innerText")
+                return {"overlay": overlay, "hosts": hosts, "text": text}
+            finally:
+                client.close()
+
+        def wait_overlay() -> dict:
+            deadline = time.monotonic() + 8
+            last: dict = {}
+            while time.monotonic() < deadline:
+                try:
+                    last = probe()
+                except launcher.CdpError:
+                    time.sleep(0.2)
+                    continue
+                if last.get("overlay") and last.get("hosts") == 1 and "привет мир." in str(last.get("text") or ""):
+                    return last
+                time.sleep(0.2)
+            return last
+
+        before = wait_overlay()
+        self.assertTrue(before.get("overlay"), before)
+        self.assertEqual(before.get("hosts"), 1, before)
+        self.assertIn("привет мир.", str(before.get("text") or ""), before)
+        target = launcher.wait_for_page_target(debug_port, url, timeout=5)
+        client = launcher.connect_cdp(str(target["webSocketDebuggerUrl"]))
+        try:
+            client.call("Page.reload", {"ignoreCache": True})
+        finally:
+            client.close()
+        after = wait_overlay()
+        self.assertTrue(after.get("overlay"), after)
+        self.assertEqual(after.get("hosts"), 1, after)
+        self.assertIn("привет мир.", str(after.get("text") or ""), after)
+        version = launcher._http_json(f"http://127.0.0.1:{debug_port}/json/version")
+        browser_ws = launcher.connect_cdp(str(version["webSocketDebuggerUrl"]))
+        try:
+            browser_ws.call("Browser.close", {})
+        except launcher.CdpError:
+            pass
+        finally:
+            browser_ws.close()
+        proc = chrome_proc.get("proc")
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline and (
+            launcher.cdp_endpoint_alive(debug_port) or launcher.watcher_alive(profile, debug_port)
+        ):
+            time.sleep(0.1)
+        if launcher.cdp_endpoint_alive(debug_port) and proc is not None and proc.poll() is None:
+            proc.terminate()
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline and (
+                launcher.cdp_endpoint_alive(debug_port) or launcher.watcher_alive(profile, debug_port)
+            ):
+                time.sleep(0.1)
+        self.assertFalse(launcher.cdp_endpoint_alive(debug_port), "Chrome CDP must stop after Browser.close")
+        self.assertFalse(launcher.watcher_alive(profile, debug_port), "watcher must exit after Chrome closes")
+        if proc is not None:
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=5)
 
 
 if __name__ == "__main__":

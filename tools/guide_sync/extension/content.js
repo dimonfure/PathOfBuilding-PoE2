@@ -770,7 +770,24 @@
 		},
 	};
 
-	if (typeof document !== 'undefined' && document.documentElement) {
+	function boot() {
+		if (root.__pobRuOverlayBooted) {
+			return;
+		}
+		if (typeof document === 'undefined' || !document.documentElement) {
+			return;
+		}
+		root.__pobRuOverlayBooted = true;
 		init();
+	}
+
+	if (typeof document !== 'undefined') {
+		boot();
+		if (!root.__pobRuOverlayBooted) {
+			// Page.addScriptToEvaluateOnNewDocument can run before <html> exists.
+			const waitForRoot = () => boot();
+			document.addEventListener('readystatechange', waitForRoot);
+			setTimeout(waitForRoot, 0);
+		}
 	}
 })();
