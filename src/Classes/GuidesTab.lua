@@ -67,10 +67,13 @@ function GuidesTabClass:GuidesTab(build)
 	self.controls.add = new("ButtonControl"):ButtonControl({ "LEFT", prev, "RIGHT" }, { 8, 0, 28, 20 }, "+", function()
 		self:OpenAddPopup()
 	end)
-	self.controls.refresh = new("ButtonControl"):ButtonControl({ "LEFT", self.controls.add, "RIGHT" }, { 4, 0, 90, 20 }, "Update", function()
+	self.controls.refresh = new("ButtonControl"):ButtonControl({ "LEFT", self.controls.add, "RIGHT" }, { 4, 0, 120, 20 }, "Update guide", function()
 		self:RunUpdate()
 	end)
-	self.controls.settings = new("ButtonControl"):ButtonControl({ "LEFT", self.controls.refresh, "RIGHT" }, { 4, 0, 190, 20 }, "Translation settings", function()
+	self.controls.translate = new("ButtonControl"):ButtonControl({ "LEFT", self.controls.refresh, "RIGHT" }, { 4, 0, 130, 20 }, "Translate guide", function()
+		self:RunTranslate()
+	end)
+	self.controls.settings = new("ButtonControl"):ButtonControl({ "LEFT", self.controls.translate, "RIGHT" }, { 4, 0, 190, 20 }, "Translation settings", function()
 		self:OpenSettingsPopup()
 	end)
 	self.controls.updateCli = new("ButtonControl"):ButtonControl({ "LEFT", self.controls.settings, "RIGHT" }, { 4, 0, 130, 20 }, "Update sync", function()
@@ -190,7 +193,7 @@ function GuidesTabClass:GuidesTab(build)
 end
 
 function GuidesTabClass:ToolbarBottom()
-	return (self.width or 0) < 940 and 52 or 28
+	return (self.width or 0) < 1100 and 52 or 28
 end
 
 function GuidesTabClass:ContentTop()
@@ -403,6 +406,9 @@ function GuidesTabClass:SetBusy(busy, text)
 		self.lastProgressPoll = 0
 	end
 	self.controls.refresh.enabled = not busy
+	if self.controls.translate then
+		self.controls.translate.enabled = not busy
+	end
 	self.controls.add.enabled = not busy
 	if self.controls.updateCli then
 		self.controls.updateCli.enabled = not busy
@@ -423,13 +429,63 @@ function GuidesTabClass:FinishBusy(ok, text)
 	self:SetBusy(false, ok and self.progress or text)
 end
 
-function GuidesTabClass:RunCli(args, doneText)
+local function collectResults(log)
+	local data = GuideSync.LastResult(log) or { }
+	if type(data.results) == "table" then
+		return data.results
+	end
+	return { data }
+end
+
+function GuidesTabClass:StatusAfterSync(kind, log)
+	local results = collectResults(log)
+	local anyChanged, anyTranslated, anySkipped, anyStale = false, false, false, false
+	for _, item in ipairs(results) do
+		if type(item) == "table" then
+			if item.changed then
+				anyChanged = true
+			end
+			if (tonumber(item.translated_blocks) or 0) > 0 then
+				anyTranslated = true
+			end
+			if item.changed == false or item.skipped_translation then
+				anySkipped = true
+			end
+			if item.translation_stale then
+				anyStale = true
+			end
+		end
+	end
+	if kind == "translate" then
+		if anySkipped and not anyTranslated and not anyChanged then
+			return T("Translation skipped: guide text did not change")
+		end
+		return T("Translation finished")
+	end
+	if not anyChanged then
+		return T("Guide is already up to date")
+	end
+	if anyStale then
+		return T("Guide updated. Translation is out of date")
+	end
+	return T("Update finished")
+end
+
+function GuidesTabClass:RunCli(args, doneText, kind)
 	if self.busy then
 		return
 	end
 	self:SetBusy(true, T("Starting guide_sync..."))
 	GuideSync.RunBackground(args, function(ok, log)
-		self:FinishBusy(ok, ok and (doneText or T("Done")) or (T("Error:") .. " " .. tostring(log or "")))
+		local text = doneText
+		if ok and kind then
+			text = self:StatusAfterSync(kind, log)
+		elseif ok then
+			text = doneText or T("Done")
+		else
+			text = T("Error:") .. " " .. tostring(log or "")
+		end
+		self:FinishBusy(ok, text)
 		self:RefreshList()
 	end)
 end
@@ -438,12 +494,24 @@ function GuidesTabClass:EnglishUi()
 	return L10n and L10n.lang == "en"
 end
 
-function GuidesTabClass:RunUpdate()
-	if self:EnglishUi() then
-		self:RunCli({ "--no-translate", "sync" }, T("Update finished"))
-	else
-		self:RunCli({ "sync" }, T("Update finished"))
+function GuidesTabClass:SyncTargetArgs(base)
+	local args = { }
+	for _, value in ipairs(base) do
+		args[#args + 1] = value
 	end
+	if self.selected and self.selected.id then
+		args[#args + 1] = "--id"
+		args[#args + 1] = self.selected.id
+	end
+	return args
+end
+
+function GuidesTabClass:RunUpdate()
+	self:RunCli(self:SyncTargetArgs({ "--no-translate", "sync" }), nil, "update")
+end
+
+function GuidesTabClass:RunTranslate()
+	self:RunCli(self:SyncTargetArgs({ "sync", "--force" }), nil, "translate")
 end
 
 function GuidesTabClass:UpdateGuideSyncExe()
@@ -503,7 +571,7 @@ function GuidesTabClass:OpenLiveGuide()
 		if result.overlay == false then
 			self.progress = T("No Edge or Chrome found: guide opened without translation")
 		elseif result.has_translation == false and not self:EnglishUi() then
-			self.progress = T("Guide opened. Click Update to pre-translate it")
+			self.progress = T("Guide opened. Click Translate guide to pre-translate it")
 		else
 			self.progress = T("Guide opened")
 		end
@@ -595,7 +663,11 @@ function GuidesTabClass:DeleteSelected()
 			self.selected = nil
 			self.progress = T("Guide deleted")
 		else
-			self.progress = T(err or "Could not delete the guide")
+			if err and err:find("[\128-\255]") then
+				self.progress = err
+			else
+				self.progress = T(err or "Could not delete the guide")
+			end
 		end
 		self:RefreshList()
 	end)
@@ -824,17 +896,23 @@ function GuidesTabClass:DrawProgressBar()
 end
 
 function GuidesTabClass:LayoutToolbar()
-	-- Window width 1100 leaves the Guides pane under 940px, so wrap Update/settings.
-	if (self.width or 0) < 940 then
+	-- Extra Translate button needs a second toolbar row on typical window widths.
+	if (self.width or 0) < 1100 then
 		self.controls.refresh:SetAnchor("TOPLEFT", self, "TOPLEFT")
 		self.controls.refresh.x = 8
 		self.controls.refresh.y = 32
+		self.controls.translate:SetAnchor("LEFT", self.controls.refresh, "RIGHT")
+		self.controls.translate.x = 4
+		self.controls.translate.y = 0
 	else
 		self.controls.refresh:SetAnchor("LEFT", self.controls.add, "RIGHT")
 		self.controls.refresh.x = 4
 		self.controls.refresh.y = 0
+		self.controls.translate:SetAnchor("LEFT", self.controls.refresh, "RIGHT")
+		self.controls.translate.x = 4
+		self.controls.translate.y = 0
 	end
-	self.controls.settings:SetAnchor("LEFT", self.controls.refresh, "RIGHT")
+	self.controls.settings:SetAnchor("LEFT", self.controls.translate, "RIGHT")
 	self.controls.settings.x = 4
 	self.controls.settings.y = 0
 	self.controls.updateCli:SetAnchor("LEFT", self.controls.settings, "RIGHT")

@@ -315,6 +315,61 @@ function convertUTF8to16(text, offset)
 	return table.concat(out)
 end
 
+-- Keep valid UTF-8 (Cyrillic and other letters) and replace only broken high bytes.
+local function keepValidUtf8(text)
+	local out = { }
+	local i, n = 1, #text
+	while i <= n do
+		local b = text:byte(i)
+		if b < 128 then
+			t_insert(out, text:sub(i, i))
+			i = i + 1
+		else
+			local need, minCont, maxCont
+			if b >= 0xC2 and b <= 0xDF then
+				need, minCont, maxCont = 1, 0x80, 0xBF
+			elseif b == 0xE0 then
+				need, minCont, maxCont = 2, 0xA0, 0xBF
+			elseif b >= 0xE1 and b <= 0xEC then
+				need, minCont, maxCont = 2, 0x80, 0xBF
+			elseif b == 0xED then
+				need, minCont, maxCont = 2, 0x80, 0x9F
+			elseif b >= 0xEE and b <= 0xEF then
+				need, minCont, maxCont = 2, 0x80, 0xBF
+			elseif b == 0xF0 then
+				need, minCont, maxCont = 3, 0x90, 0xBF
+			elseif b >= 0xF1 and b <= 0xF3 then
+				need, minCont, maxCont = 3, 0x80, 0xBF
+			elseif b == 0xF4 then
+				need, minCont, maxCont = 3, 0x80, 0x8F
+			end
+			local ok = need ~= nil and i + need <= n
+			if ok then
+				local first = text:byte(i + 1)
+				if first < minCont or first > maxCont then
+					ok = false
+				else
+					for k = 2, need do
+						local c = text:byte(i + k)
+						if not c or c < 0x80 or c > 0xBF then
+							ok = false
+							break
+						end
+					end
+				end
+			end
+			if ok then
+				t_insert(out, text:sub(i, i + need))
+				i = i + need + 1
+			else
+				t_insert(out, "?")
+				i = i + 1
+			end
+		end
+	end
+	return table.concat(out)
+end
+
 --- Clean item text by removing or replacing unsupported or redundant characters or sequences
 ---@param text string
 ---@return string
@@ -322,7 +377,10 @@ function sanitiseText(text)
 	if not text then return nil end
 	-- Something something unicode support something grumble
 	-- Only do these replacements if a char from 128-255 or '<' is found first
-	return text:find("[\128-\255<]") and text
+	if not text:find("[\128-\255<]") then
+		return text
+	end
+	text = text
 		:gsub("%b<>", "")
 		:gsub("\226\128\144", "-") -- U+2010 HYPHEN
 		:gsub("\226\128\145", "-") -- U+2011 NON-BREAKING HYPHEN
@@ -341,9 +399,7 @@ function sanitiseText(text)
 		:gsub("\151", "-") -- U+2014 EM DASH
 		:gsub("\228", "a") -- U+00E4 LATIN SMALL LETTER A WITH DIAERESIS
 		:gsub("\246", "o") -- U+00F6 LATIN SMALL LETTER O WITH DIAERESIS
-		-- unsupported
-		:gsub("[\128-\255]", "?")
-		or text
+	return keepValidUtf8(text)
 end
 
 -- Convert int to 4 bytes string

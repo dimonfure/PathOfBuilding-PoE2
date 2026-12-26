@@ -741,6 +741,68 @@ class GuideSyncReviewFixesTests(unittest.TestCase):
         code, payload, log = _cli(self.root, self.data, "check", "--id", "sample")
         self.assertIn(code, (0, 1), log)
 
+    def test_update_without_translate_marks_stale_and_force_translates(self) -> None:
+        source = Path(self._work.name) / "mutable_guide.html"
+        original = (FIXTURES / "sample_guide.html").read_text(encoding="utf-8")
+        source.write_text(original, encoding="utf-8")
+        save_guides(
+            self.data / "guides.json",
+            [{"id": "sample", "site": "other", "source": str(source), "status": "active"}],
+        )
+        code, payload, log = _cli(self.root, self.data, "sync", "--id", "sample", "--identity")
+        self.assertEqual(code, 0, log)
+        translations_path = self.data / "guides" / "sample" / "translations.json"
+        html_path = self.data / "guides" / "sample" / "guide.html"
+        kept = translations_path.read_text(encoding="utf-8") if translations_path.is_file() else html_path.read_text(encoding="utf-8")
+        source.write_text(original.replace("</article>", "<p>Новый абзац после правки.</p></article>"), encoding="utf-8")
+        code, payload, log = _cli(self.root, self.data, "--no-translate", "sync", "--id", "sample")
+        self.assertEqual(code, 0, log)
+        result = (payload.get("results") or [payload])[0]
+        self.assertTrue(result.get("changed"))
+        self.assertEqual(result.get("translated_blocks"), 0)
+        meta = json.loads((self.data / "guides" / "sample" / "meta.json").read_text(encoding="utf-8"))
+        self.assertTrue(meta.get("translation_stale"))
+        if translations_path.is_file():
+            self.assertEqual(translations_path.read_text(encoding="utf-8"), kept)
+        else:
+            self.assertEqual(html_path.read_text(encoding="utf-8"), kept)
+        code, payload, log = _cli(self.root, self.data, "sync", "--id", "sample", "--identity")
+        self.assertEqual(code, 0, log)
+        refreshed = (payload.get("results") or [payload])[0]
+        self.assertTrue(refreshed.get("changed") or (refreshed.get("translated_blocks") or 0) > 0 or refreshed.get("cached_blocks") is not None)
+        code, payload, log = _cli(self.root, self.data, "sync", "--id", "sample", "--force", "--identity")
+        self.assertEqual(code, 0, log)
+        meta = json.loads((self.data / "guides" / "sample" / "meta.json").read_text(encoding="utf-8"))
+        self.assertFalse(meta.get("translation_stale"))
+        self.assertEqual(meta.get("translated_source_hash"), meta.get("source_hash"))
+
+    def test_remove_deletes_export_json_rebuilds_extension_and_keeps_cache(self) -> None:
+        data = Path(self._work.name) / "Документы" / "Path of Building (PoE2)" / "Guides"
+        data.mkdir(parents=True)
+        set_data_dir(data)
+        save_guides(
+            data / "guides.json",
+            [{"id": "sample", "site": "other", "source": str(FIXTURES / "sample_guide.html"), "status": "active"}],
+        )
+        (data / "translation_cache.json").write_text('{"version": 1, "entries": {"keep": true}}\n', encoding="utf-8")
+        code, payload, log = _cli(self.root, data, "sync", "--id", "sample", "--identity")
+        self.assertEqual(code, 0, log)
+        (data / "sample.json").write_text('{"id":"sample"}\n', encoding="utf-8")
+        (data / ".paste-sample.paste.txt").write_text("paste", encoding="utf-8")
+        code, payload, log = _cli(self.root, data, "rebuild-extension")
+        self.assertEqual(code, 0, log)
+        code, payload, log = _cli(self.root, data, "remove", "--id", "sample")
+        self.assertEqual(code, 0, log)
+        self.assertTrue(payload.get("ok"))
+        self.assertFalse((data / "guides" / "sample").exists())
+        self.assertFalse((data / "sample.json").exists())
+        self.assertTrue((data / "translation_cache.json").is_file())
+        self.assertIn("keep", (data / "translation_cache.json").read_text(encoding="utf-8"))
+        translations = data / "browser_extension" / "translations_data.json"
+        self.assertTrue(translations.is_file())
+        overlay = json.loads(translations.read_text(encoding="utf-8"))
+        self.assertEqual(overlay.get("entries") or {}, {})
+
     def test_render_keeps_builtin_tab_script(self) -> None:
         dest = Path(self._work.name) / "guide.html"
         write_guide_html(

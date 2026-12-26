@@ -54,6 +54,8 @@ def _result_meta(guide: dict[str, Any], meta: dict[str, Any] | None, previous: d
         "last_modified": meta.get("http_last_modified") or meta.get("last_modified") or previous.get("http_last_modified") or previous.get("last_modified"),
         "content_hash": meta.get("content_hash") or meta.get("source_hash") or previous.get("content_hash") or previous.get("source_hash"),
         "last_sync": _sync_stamp(),
+        "translation_stale": bool(meta.get("translation_stale") if "translation_stale" in meta else previous.get("translation_stale")),
+        "translated_source_hash": meta.get("translated_source_hash") or previous.get("translated_source_hash"),
     }
     source = guide.get("source")
     if source:
@@ -74,6 +76,44 @@ def emit_progress(progress: Progress | None, message: str, percent: int) -> None
 
 def load_previous_meta(root: Path, guide_id: str) -> dict[str, Any]:
     return load_json(guide_dir(root, guide_id) / "meta.json", {})
+
+
+def _has_translation(out_dir: Path) -> bool:
+    return translations_path(out_dir).is_file() or (out_dir / "guide.html").is_file()
+
+
+def _translation_is_fresh(previous: dict[str, Any] | None, source_hash: str | None, out_dir: Path) -> bool:
+    previous = previous or {}
+    if previous.get("translation_stale"):
+        return False
+    if not _has_translation(out_dir):
+        return False
+    translated_hash = previous.get("translated_source_hash") or previous.get("source_hash")
+    return bool(source_hash) and translated_hash == source_hash
+
+
+def _apply_translation_state(
+    meta: dict[str, Any],
+    previous: dict[str, Any],
+    out_dir: Path,
+    source_hash: str | None,
+    *,
+    translated: bool,
+) -> dict[str, Any]:
+    if translated:
+        meta["translated_source_hash"] = source_hash
+        meta["translation_stale"] = False
+        return meta
+    if previous.get("translated_source_hash"):
+        meta["translated_source_hash"] = previous.get("translated_source_hash")
+    elif previous.get("source_hash") and _has_translation(out_dir):
+        meta["translated_source_hash"] = previous.get("source_hash")
+    stale = False
+    if _has_translation(out_dir):
+        translated_hash = meta.get("translated_source_hash") or previous.get("translated_source_hash") or previous.get("source_hash")
+        stale = bool(previous.get("translation_stale")) or (bool(source_hash) and translated_hash != source_hash)
+    meta["translation_stale"] = stale
+    return meta
 
 
 SHARED_PASTE_NAMES = {".paste.txt", "paste.txt"}
@@ -450,9 +490,10 @@ def _sync_live(
             what_changed=parsed.get("what_changed") or previous.get("what_changed") or "",
             block_count=int(previous.get("block_count") or 0),
         )
+        _apply_translation_state(meta, previous, out_dir, info.get("source_hash") or previous.get("source_hash"), translated=False)
         save_json(out_dir / "meta.json", meta)
         emit_progress(progress, "done", 100)
-        result = {"ok": True, "id": guide["id"], "changed": True, "translated_blocks": 0, "cached_blocks": 0}
+        result = {"ok": True, "id": guide["id"], "changed": True, "translated_blocks": 0, "cached_blocks": 0, "skipped_translation": True}
         result.update(_result_meta(guide, meta, previous))
         return result
 
@@ -486,6 +527,7 @@ def _sync_live(
         if fresh:
             what_changed = (what_changed + " | " if what_changed else "") + "Обновлены фрагменты: " + "; ".join(fresh[:5])
     meta = _base_meta(guide, info, what_changed=what_changed, block_count=len(segments))
+    _apply_translation_state(meta, previous, out_dir, info.get("source_hash") or previous.get("source_hash"), translated=True)
     save_translations(
         out_dir,
         guide_id=guide["id"],
@@ -535,7 +577,9 @@ def sync_guide(
         _backup_previous(out_dir)
         raise
     previous = info["previous"]
-    if (info.get("not_modified") or info["unchanged"]) and not force and ready:
+    source_hash = info.get("source_hash") or previous.get("source_hash")
+    translation_fresh = _translation_is_fresh(previous, source_hash, out_dir)
+    if (info.get("not_modified") or info["unchanged"]) and not force and ready and (no_translate or translation_fresh):
         emit_progress(progress, "unchanged, skip translation", 100)
         parsed = info.get("parsed") or previous
         result = {
@@ -544,6 +588,8 @@ def sync_guide(
             "changed": False,
             "translated_blocks": 0,
             "cached_blocks": 0,
+            "skipped_translation": not no_translate,
+            "translation_stale": bool(previous.get("translation_stale")),
         }
         result.update(_result_meta(guide, parsed if isinstance(parsed, dict) else previous, previous))
         return result
@@ -577,7 +623,8 @@ def sync_guide(
             block_count=int(previous.get("block_count") or 0),
         )
         if previous and info["unchanged"]:
-            meta = previous
+            meta = dict(previous)
+        _apply_translation_state(meta, previous, out_dir, info.get("source_hash") or previous.get("source_hash"), translated=False)
         out_dir.mkdir(parents=True, exist_ok=True)
         _write_english_html(out_dir, guide, info, meta)
         save_json(out_dir / "meta.json", meta)
@@ -588,6 +635,7 @@ def sync_guide(
             "changed": True,
             "translated_blocks": 0,
             "cached_blocks": 0,
+            "skipped_translation": True,
         }
         result.update(_result_meta(guide, meta, previous))
         return result
@@ -638,6 +686,7 @@ def sync_guide(
     if what_changed_parts and previous:
         what_changed = (what_changed + " | " if what_changed else "") + "Обновлены фрагменты: " + "; ".join(what_changed_parts[:5])
     meta = _base_meta(guide, info, what_changed=what_changed, block_count=len(blocks))
+    _apply_translation_state(meta, previous, out_dir, info.get("source_hash") or previous.get("source_hash"), translated=True)
     _write_english_html(out_dir, guide, info, meta)
     write_guide_html(
         out_dir / "guide.html",

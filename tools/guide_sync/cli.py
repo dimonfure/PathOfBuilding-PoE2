@@ -19,6 +19,7 @@ from paths import (
     browser_profile_dir,
     guide_dir,
     guides_config,
+    live_dir,
     migrate_legacy_data,
     repo_root,
     set_data_dir,
@@ -142,6 +143,19 @@ def cmd_add(args: argparse.Namespace) -> int:
     return 0
 
 
+def _safe_guide_id(guide_id: str) -> str:
+    cleaned = "".join(ch if ch.isalnum() or ch in "-_" else "-" for ch in str(guide_id or "guide"))
+    return cleaned or "guide"
+
+
+def cmd_rebuild_extension(args: argparse.Namespace) -> int:
+    root = repo_root(args.root)
+    _, guides = _load(root)
+    built = build_extension(root, browser_extension_dir(root), guides)
+    _print_result({"ok": True, "rebuilt": True, "entries": built.get("entries", 0)})
+    return 0
+
+
 def cmd_remove(args: argparse.Namespace) -> int:
     root = repo_root(args.root)
     path, guides = _load(root)
@@ -152,7 +166,24 @@ def cmd_remove(args: argparse.Namespace) -> int:
     directory = guide_dir(root, args.id)
     if directory.is_dir():
         shutil.rmtree(directory)
-    _print_result({"ok": True, "removed": args.id})
+    user_root = live_dir(root)
+    export_json = user_root / f"{args.id}.json"
+    if export_json.is_file():
+        export_json.unlink()
+    paste = user_root / f".paste-{_safe_guide_id(args.id)}.paste.txt"
+    if paste.is_file():
+        paste.unlink()
+    ext_dir = browser_extension_dir(root)
+    if ext_dir.is_dir() or kept:
+        build_extension(root, ext_dir, kept)
+    leftovers = []
+    if directory.exists():
+        leftovers.append(str(directory))
+    if export_json.exists():
+        leftovers.append(str(export_json))
+    if leftovers:
+        raise SourceError("Guide files were not fully deleted: " + ", ".join(leftovers))
+    _print_result({"ok": True, "removed": args.id, "cache_kept": True})
     return 0
 
 
@@ -307,6 +338,9 @@ def build_parser() -> argparse.ArgumentParser:
     remove = sub.add_parser("remove")
     remove.add_argument("--id", required=True)
     remove.set_defaults(func=cmd_remove)
+
+    rebuild = sub.add_parser("rebuild-extension")
+    rebuild.set_defaults(func=cmd_rebuild_extension)
 
     pause = sub.add_parser("pause")
     pause.add_argument("--id", required=True)

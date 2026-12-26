@@ -81,7 +81,7 @@ class ManifestForkTests(unittest.TestCase):
                 str(ROOT / "update_manifest.py"),
                 "--quiet",
                 "--set-version",
-                "0.28.1.1",
+                "0.28.1.2",
             ],
             cwd=ROOT,
             capture_output=True,
@@ -89,7 +89,7 @@ class ManifestForkTests(unittest.TestCase):
         )
         self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
         updated = (ROOT / "manifest-updated.xml").read_text(encoding="utf-8")
-        self.assertIn('number="0.28.1.1"', updated)
+        self.assertIn('number="0.28.1.2"', updated)
         (ROOT / "manifest-updated.xml").unlink(missing_ok=True)
 
 

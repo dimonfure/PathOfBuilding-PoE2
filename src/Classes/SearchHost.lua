@@ -96,6 +96,22 @@ function SearchHostClass:IsSearchActive()
 end
 
 function SearchHostClass:OnSearchChar(char)
+	self.utf8Pending = (self.utf8Pending or "") .. (char or "")
+	local pending = self.utf8Pending
+	local lead = pending:byte(1)
+	local need = 1
+	if lead and lead >= 0xC2 and lead <= 0xDF then
+		need = 2
+	elseif lead and lead >= 0xE0 and lead <= 0xEF then
+		need = 3
+	elseif lead and lead >= 0xF0 and lead <= 0xF4 then
+		need = 4
+	end
+	if lead and lead >= 128 and #pending < need then
+		return self
+	end
+	char = pending
+	self.utf8Pending = ""
 	if char:match("%s") then
 		-- don't allow space char if search is empty or last character is already a space char
 		if self.searchTerm == "" or self.searchTerm:sub(-1):match("%s") then
@@ -114,7 +130,14 @@ function SearchHostClass:OnSearchKeyDown(key)
 		self:ResetSearch()
 		return self
 	elseif self:IsSearchActive() and key == "BACK" then
-		self.searchTerm = self.searchTerm:sub(1, -2)
+		local term = self.searchTerm or ""
+		local utf8Lib = rawget(_G, "utf8") or utf8
+		if utf8Lib and utf8Lib.next and term ~= "" then
+			local prev = utf8Lib.next(term, #term + 1, -1) or 1
+			self.searchTerm = term:sub(1, prev - 1)
+		else
+			self.searchTerm = term:sub(1, -2)
+		end
 		self:UpdateSearch()
 		return self
 	end

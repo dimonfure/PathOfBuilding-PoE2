@@ -26,6 +26,67 @@ local function uiText(text)
 	return L10n and L10n.Translate(text) or text
 end
 
+local function utf8Len(text)
+	if utf8 and utf8.len then
+		local n = utf8.len(text)
+		if n then
+			return n
+		end
+	end
+	return #text
+end
+
+local function overLimit(limit, text)
+	return limit and utf8Len(text) > limit
+end
+
+local function charAt(buf, pos)
+	if not buf or pos < 1 or pos > #buf then
+		return "", pos
+	end
+	local nxt = (utf8 and utf8.next and utf8.next(buf, pos, 1)) or (pos + 1)
+	return buf:sub(pos, nxt - 1), nxt
+end
+
+local function isWordChar(ch)
+	if not ch or ch == "" then
+		return false
+	end
+	if ch:match("^[%w_]$") then
+		return true
+	end
+	local b = ch:byte(1)
+	return b ~= nil and b >= 128 and not ch:match("^[%s]$")
+end
+
+local function utf8PendingComplete(pending)
+	if pending == "" then
+		return true
+	end
+	local b = pending:byte(1)
+	if not b or b < 128 then
+		return #pending >= 1
+	end
+	local need = 1
+	if b >= 0xC2 and b <= 0xDF then
+		need = 2
+	elseif b >= 0xE0 and b <= 0xEF then
+		need = 3
+	elseif b >= 0xF0 and b <= 0xF4 then
+		need = 4
+	end
+	if #pending < need then
+		for i = 2, #pending do
+			local c = pending:byte(i)
+			if c < 0x80 or c > 0xBF then
+				return true
+			end
+		end
+		return false
+	end
+	return true
+end
+
 local function newlineCount(str)
 	local count = 0
 	local lastLineIndex = 1
@@ -50,7 +111,8 @@ function EditClass:EditControl(anchor, rect, init, prompt, filter, limit, change
 	self:TooltipHost()
 	self:SetText(init or "")
 	self.prompt = prompt
-	self.filter = filter or (main.unicode and "%c" or "^%w%p ")
+	-- Always allow non-control UTF-8 so Cyrillic can be typed even if unicode detection failed.
+	self.filter = filter or "%c"
 	self.filterPattern = "["..self.filter.."]"
 	self.limit = limit
 	self.changeFunc = changeFunc
@@ -153,7 +215,7 @@ function EditClass:ReplaceSel(text)
 	local left = m_min(self.caret, self.sel)
 	local right = m_max(self.caret, self.sel)
 	local newBuf = self.buf:sub(1, left - 1) .. text .. self.buf:sub(right)
-	if self.limit and #newBuf > self.limit then
+	if overLimit(self.limit, newBuf) then
 		return
 	end
 	self.buf = newBuf
@@ -175,7 +237,7 @@ function EditClass:Insert(text)
 		return
 	end
 	local newBuf = self.buf:sub(1, self.caret - 1) .. text .. self.buf:sub(self.caret)
-	if self.limit and #newBuf > self.limit then
+	if overLimit(self.limit, newBuf) then
 		return
 	end
 	self.buf = newBuf
@@ -466,22 +528,30 @@ function EditClass:OnKeyDown(key, doubleClick)
 				while self.buf:sub(self.caret - 1, self.caret):match("[^\n][ \t]") do
 					self.caret = self.caret - 1
 				end
-				local caretChar = self.buf:sub(self.caret, self.caret)
-				if caretChar:match("%w") then
+				local caretChar = charAt(self.buf, self.caret)
+				if isWordChar(caretChar) then
 					self.sel = self.caret
-					while self.buf:sub(self.sel - 1, self.sel - 1):match("%w") do
-						self.sel = self.sel - 1
+					while self.sel > 1 do
+						local prev = utf8.next(self.buf, self.sel, -1) or 1
+						if not isWordChar(charAt(self.buf, prev)) then
+							break
+						end
+						self.sel = prev
 					end
-					while self.buf:sub(self.caret, self.caret):match("%w") do
-						self.caret = self.caret + 1
+					while self.caret <= #self.buf and isWordChar(charAt(self.buf, self.caret)) do
+						self.caret = utf8.next(self.buf, self.caret, 1) or (#self.buf + 1)
 					end
 				elseif caretChar:match("%S") then
 					self.sel = self.caret
-					while self.buf:sub(self.sel - 1, self.sel - 1) == caretChar do
-						self.sel = self.sel - 1
+					while self.sel > 1 do
+						local prev = utf8.next(self.buf, self.sel, -1) or 1
+						if charAt(self.buf, prev) ~= caretChar then
+							break
+						end
+						self.sel = prev
 					end
-					while self.buf:sub(self.caret, self.caret) == caretChar do
-						self.caret = self.caret + 1
+					while self.caret <= #self.buf and charAt(self.buf, self.caret) == caretChar do
+						self.caret = utf8.next(self.buf, self.caret, 1) or (#self.buf + 1)
 					end
 				end
 			else
@@ -555,9 +625,21 @@ function EditClass:OnKeyDown(key, doubleClick)
 		self.sel = shift and (self.sel or self.caret) or nil
 		if self.caret > 1 then
 			if ctrl then
-			-- Skip leading space, then jump word
-				self.caret = self.caret - #utf8.match(self.buf:sub(1, self.caret-1), "[%s%p]*$")
-				self.caret = self.caret - #utf8.match(self.buf:sub(1, self.caret-1), "%w*$")
+				while self.caret > 1 do
+					local prev = utf8.next(self.buf, self.caret, -1) or 1
+					local ch = charAt(self.buf, prev)
+					if isWordChar(ch) then
+						break
+					end
+					self.caret = prev
+				end
+				while self.caret > 1 do
+					local prev = utf8.next(self.buf, self.caret, -1) or 1
+					if not isWordChar(charAt(self.buf, prev)) then
+						break
+					end
+					self.caret = prev
+				end
 			else
 				self.caret = utf8.next(self.buf, self.caret, -1) or 0
 			end
@@ -569,9 +651,12 @@ function EditClass:OnKeyDown(key, doubleClick)
 		self.sel = shift and (self.sel or self.caret) or nil
 		if self.caret <= #self.buf then
 			if ctrl then
-			-- Jump word, then skip trailing space,
-				self.caret = self.caret + #utf8.match(self.buf:sub(self.caret), "^%w*")
-				self.caret = self.caret + #utf8.match(self.buf:sub(self.caret), "^[%s%p]*")
+				while self.caret <= #self.buf and isWordChar(charAt(self.buf, self.caret)) do
+					self.caret = utf8.next(self.buf, self.caret, 1) or (#self.buf + 1)
+				end
+				while self.caret <= #self.buf and not isWordChar(charAt(self.buf, self.caret)) do
+					self.caret = utf8.next(self.buf, self.caret, 1) or (#self.buf + 1)
+				end
 			else
 				self.caret = utf8.next(self.buf, self.caret, 1) or #self.buf + 1
 			end
@@ -620,15 +705,25 @@ function EditClass:OnKeyDown(key, doubleClick)
 			local prev = utf8.next(self.buf, self.caret, -1) or 1
 			local len = self.caret - prev
 			if IsKeyDown("CTRL") then
-				len = 1
-				while self.caret - len > 1 and self.buf:sub(self.caret - len, self.caret - len):match("%s") and not self.buf:sub(self.caret - len - 1, self.caret - len - 1):match("\n") do
-					len = len + 1
+				local pos = self.caret
+				while pos > 1 do
+					local prev = utf8.next(self.buf, pos, -1) or 1
+					local ch = charAt(self.buf, prev)
+					if ch == "\n" or not ch:match("%s") then
+						break
+					end
+					pos = prev
 				end
-				if self.buf:sub(self.caret - len, self.caret - len):match("%w") then
-					while self.caret - len > 1 and self.buf:sub(self.caret - len - 1, self.caret - len - 1):match("%w") do
-						len = len + 1
+				if pos > 1 and isWordChar(charAt(self.buf, (utf8.next(self.buf, pos, -1) or 1))) then
+					while pos > 1 do
+						local prev = utf8.next(self.buf, pos, -1) or 1
+						if not isWordChar(charAt(self.buf, prev)) then
+							break
+						end
+						pos = prev
 					end
 				end
+				len = self.caret - pos
 			end
 			self.buf = self.buf:sub(1, self.caret - 1 - len) .. self.buf:sub(self.caret)
 			self.caret = self.caret - len
@@ -647,15 +742,20 @@ function EditClass:OnKeyDown(key, doubleClick)
 			local nxt = utf8.next(self.buf, self.caret, 1) or (#self.buf + 1)
 			local len = nxt - self.caret
 			if IsKeyDown("CTRL") then
-				len = 1
-				while self.caret + len <= #self.buf and self.buf:sub(self.caret + len - 1, self.caret + len - 1):match("%s") and not self.buf:sub(self.caret + len, self.caret + len):match("\n") do
-					len = len + 1
+				local pos = self.caret
+				while pos <= #self.buf do
+					local ch = charAt(self.buf, pos)
+					if ch == "\n" or not ch:match("%s") then
+						break
+					end
+					pos = utf8.next(self.buf, pos, 1) or (#self.buf + 1)
 				end
-				if self.buf:sub(self.caret + len - 1, self.caret + len - 1):match("%w") then
-					while self.caret + len <= #self.buf and self.buf:sub(self.caret + len, self.caret + len):match("%w") do
-						len = len + 1
+				if pos <= #self.buf and isWordChar(charAt(self.buf, pos)) then
+					while pos <= #self.buf and isWordChar(charAt(self.buf, pos)) do
+						pos = utf8.next(self.buf, pos, 1) or (#self.buf + 1)
 					end
 				end
+				len = pos - self.caret
 			end
 			self.buf = self.buf:sub(1, self.caret - 1) .. self.buf:sub(self.caret + len)
 			self.sel = nil
@@ -743,10 +843,16 @@ function EditClass:OnChar(key)
 		return
 	end
 	if key ~= '\b' then
+		self.utf8Pending = (self.utf8Pending or "") .. key
+		if not utf8PendingComplete(self.utf8Pending) then
+			return self
+		end
+		local text = self.utf8Pending
+		self.utf8Pending = ""
 		if self.sel and self.sel ~= self.caret then
-			self:ReplaceSel(key)
+			self:ReplaceSel(text)
 		else
-			self:Insert(key)
+			self:Insert(text)
 		end
 	end
 	return self

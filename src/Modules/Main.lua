@@ -17,6 +17,7 @@ local m_pi = math.pi
 LoadModule("GameVersions")
 LoadModule("Modules/L10n")
 LoadModule("Modules/Common")
+Utf8Fs = LoadModule("Modules/Utf8Fs")
 LoadModule("Modules/CalcFormat")
 LoadModule("Modules/Data")
 LoadModule("Modules/ModTools")
@@ -51,6 +52,9 @@ local tempTable2 = { }
 main = new("ControlHost"):ControlHost()
 
 function main:Init()
+	if Utf8Fs and Utf8Fs.Install then
+		Utf8Fs.Install()
+	end
 	self:DetectUnicodeSupport()
 	self.modes = { }
 	self.modes["LIST"] = LoadModule("Modules/BuildList")
@@ -86,6 +90,10 @@ function main:Init()
 	else
 		local invalidPath, errMsg
 		self.userPath, invalidPath, errMsg = GetUserPath()
+		if Utf8Fs and Utf8Fs.DisplayName then
+			self.userPath = self.userPath and Utf8Fs.DisplayName(self.userPath) or self.userPath
+			invalidPath = invalidPath and Utf8Fs.DisplayName(invalidPath) or invalidPath
+		end
 		if not self.userPath then
 			self:OpenPathPopup(invalidPath, errMsg, ignoreBuild)
 		else

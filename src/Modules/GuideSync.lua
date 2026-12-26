@@ -28,7 +28,31 @@ local function fileExists(path)
 		f:close()
 		return true
 	end
+	if Utf8Fs and Utf8Fs.Exists then
+		return Utf8Fs.Exists(path)
+	end
 	return false
+end
+
+local function dirExists(path)
+	if NewFileSearch then
+		if NewFileSearch(path, true) or NewFileSearch(path .. "/*") or NewFileSearch(path .. "/*", true) then
+			return true
+		end
+		local parent, name = path:match("^(.*)/([^/]+)$")
+		if parent and name then
+			local handle = NewFileSearch(parent .. "/*", true)
+			while handle do
+				if handle:GetFileName() == name then
+					return true
+				end
+				if not handle:NextFile() then
+					break
+				end
+			end
+		end
+	end
+	return fileExists(path)
 end
 
 function GuideSync.ReadFile(path)
@@ -309,6 +333,13 @@ function GuideSync.SetGuidePaused(guideId, paused)
 	return saveGuidesDoc(path, data)
 end
 
+local function nativePath(path)
+	if Utf8Fs and Utf8Fs.NativePath then
+		return Utf8Fs.NativePath(path)
+	end
+	return path
+end
+
 local function removeTree(path)
 	path = slash(path or "")
 	if path == "" then
@@ -338,15 +369,56 @@ local function removeTree(path)
 	end
 	os.remove(path)
 	if package.config:sub(1, 1) == "\\" then
-		os.execute('rmdir /s /q "' .. path:gsub("/", "\\"):gsub('"', "") .. '"')
+		local winPath = nativePath(path):gsub("/", "\\"):gsub('"', "")
+		os.execute('cmd /C rmdir /s /q "' .. winPath .. '"')
 	else
 		os.execute("rm -rf '" .. path:gsub("'", "'\\''") .. "'")
 	end
 end
 
+function GuideSync.ExportJsonPath(guideId)
+	return GuideSync.EnsureUserData() .. "/" .. tostring(guideId) .. ".json"
+end
+
+local function leftoversGone(guideId)
+	return not dirExists(GuideSync.GuideDir(guideId)) and not fileExists(GuideSync.ExportJsonPath(guideId))
+end
+
+function GuideSync.RunCliSync(args)
+	local cmd, err = GuideSync.BuildCommand(args, "remove")
+	if not cmd then
+		return false, err
+	end
+	local pipe = io.popen(GuideSync.WrapCliCommand(cmd), "r")
+	if not pipe then
+		return false, "Could not start guide_sync"
+	end
+	local lines = { }
+	local exitCode
+	for line in pipe:lines() do
+		line = (line or ""):gsub("\r", "")
+		local code = line:match("^__GUIDE_SYNC_EXIT:(%d+)%s*$")
+		if code then
+			exitCode = tonumber(code)
+		else
+			lines[#lines + 1] = line
+		end
+	end
+	pipe:close()
+	return GuideSync.CheckCliResult(table.concat(lines, "\n"), exitCode)
+end
+
+local function rebuildBrowserExtension()
+	GuideSync.RunCliSync({ "rebuild-extension" })
+end
+
 function GuideSync.RemoveGuide(guideId)
 	if not guideId then
 		return false, "Guide not found"
+	end
+	local cliOk, cliDetail = GuideSync.RunCliSync({ "remove", "--id", guideId })
+	if cliOk and leftoversGone(guideId) then
+		return true
 	end
 	local path, data, err = loadGuidesDoc()
 	if not path then
@@ -361,17 +433,23 @@ function GuideSync.RemoveGuide(guideId)
 			kept[#kept + 1] = item
 		end
 	end
-	if not found then
-		return false, "Guide not found"
-	end
-	data.guides = kept
-	local ok, saveErr = saveGuidesDoc(path, data)
-	if not ok then
-		return false, saveErr
+	if found then
+		data.guides = kept
+		local ok, saveErr = saveGuidesDoc(path, data)
+		if not ok then
+			return false, saveErr
+		end
+	elseif not cliOk then
+		return false, cliDetail or "Guide not found"
 	end
 	removeTree(GuideSync.GuideDir(guideId))
 	os.remove(GuideSync.PastePath(guideId))
-	return true
+	os.remove(GuideSync.ExportJsonPath(guideId))
+	rebuildBrowserExtension()
+	if leftoversGone(guideId) then
+		return true
+	end
+	return false, "Не удалось полностью удалить гайд: папка или файл перевода остались на диске"
 end
 
 function GuideSync.BrowseGuideFile()

@@ -1,3 +1,12 @@
+VERSION[0.28.1.2][2026/12/26]
+
+--- Other changes ---
+* Allow Cyrillic input in item text, build names and other edit fields
+* Save, rename and list builds whose names contain Russian letters
+* Split Guides actions into Update guide and Translate guide
+* Fully delete a guide, including leftover files under a Cyrillic Documents path
+
+
 VERSION[0.28.1.1][2026/12/26]
 
 --- Other changes ---
