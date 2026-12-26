@@ -94,6 +94,129 @@ class OfflineGuideSyncTests(unittest.TestCase):
         self.assertEqual(parsed["pob_url"], "https://pobb.in/demo-build")
         self.assertGreater(parsed["text_length"], 80)
 
+    def test_maxroll_html_without_embedded_state(self) -> None:
+        html = (FIXTURES / "maxroll_html_guide.html").read_text(encoding="utf-8")
+        self.assertNotIn("__NEXT_DATA__", html)
+        self.assertNotIn("__remixContext", html)
+        self.assertNotIn("maxroll.gg/poe2/planner/cm547b06", html)
+        parsed = parse_guide(html, "maxroll", "https://maxroll.gg/poe2/build-guides/minion-army-spirit-walker-build-guide")
+        self.assertEqual(parsed["title"], "Minion Army Spirit Walker Build Guide")
+        self.assertGreater(parsed["text_length"], 200)
+        self.assertIn("Wild Protector", parsed["plain"])
+        self.assertIn("Sceptre with minion damage", parsed["plain"])
+        self.assertNotIn("NAVIGATION_CHROME_SHOULD_NOT_APPEAR", parsed["plain"])
+        self.assertNotIn("FOOTER_CHROME_SHOULD_NOT_APPEAR", parsed["plain"])
+        self.assertEqual(parsed["planner_url"], "https://maxroll.gg/poe2/planner/cm547b06")
+        self.assertNotEqual(parsed["planner_url"], "https://maxroll.gg/poe2/planner/featured-other-build")
+        self.assertGreaterEqual(len(parsed["changelog"]), 2)
+        self.assertEqual(parsed["changelog"][0]["date"], "December 25, 2026")
+        self.assertIn("bloodmark sceptre", parsed["changelog"][0]["text"])
+        self.assertIn("Feeding Frenzy II", parsed["changelog"][1]["text"])
+
+    def test_maxroll_remix_structured_path(self) -> None:
+        html = (FIXTURES / "maxroll_html_guide.html").read_text(encoding="utf-8")
+        post = {
+            "title": "Remix Minion Army Guide",
+            "modifiedIso": "2026-12-25T16:15:32+00:00",
+            "gutenbergBlock": [
+                {
+                    "plannerProfile": {
+                        "id": "cm547b06",
+                        "data": {
+                            "globalNotes": {
+                                "intro": {
+                                    "root": {
+                                        "type": "root",
+                                        "children": [
+                                            {
+                                                "type": "paragraph",
+                                                "children": [
+                                                    {
+                                                        "type": "text",
+                                                        "text": "Structured remix notes keep the Spirit Walker minion army plan readable.",
+                                                    }
+                                                ],
+                                            }
+                                        ],
+                                    }
+                                },
+                                "summary": {"root": {"type": "root", "children": []}},
+                            },
+                            "profiles": [
+                                {"name": "Campaign Minions", "widgetNotes": {}, "skills": {}, "skillRotations": []}
+                            ],
+                            "noteLists": {
+                                "faqs": [],
+                                "changelog": [
+                                    {
+                                        "title": "2026-12-25",
+                                        "text": {
+                                            "root": {
+                                                "type": "root",
+                                                "children": [
+                                                    {
+                                                        "type": "paragraph",
+                                                        "children": [{"type": "text", "text": "Updated tree."}],
+                                                    }
+                                                ],
+                                            }
+                                        },
+                                    }
+                                ],
+                            },
+                        },
+                    }
+                }
+            ],
+        }
+        remix = (
+            "<script>window.__remixContext = "
+            + json.dumps({"state": {"loaderData": {"branch-posts": {"post": post}}}})
+            + ";</script>"
+        )
+        parsed = parse_guide(html.replace("</body>", remix + "</body>"), "maxroll", "https://maxroll.gg/x")
+        self.assertEqual(parsed["title"], "Remix Minion Army Guide")
+        self.assertIn("Build variants", parsed["plain"])
+        self.assertIn("Campaign Minions", parsed["plain"])
+        self.assertEqual(parsed["planner_url"], "https://maxroll.gg/poe2/planner/cm547b06")
+        self.assertEqual(parsed["changelog"][0]["text"], "Updated tree.")
+        self.assertGreater(parsed["text_length"], 80)
+
+    def test_html_fallback_skips_empty_article(self) -> None:
+        html = """<!DOCTYPE html><html><body>
+        <nav>Site menu that is long enough to look like chrome around a guide page.</nav>
+        <article></article>
+        <main>
+          <h1>Fallback Guide Title</h1>
+          <p>The real guide text lives outside the empty article tag and must still be extracted for translation.</p>
+          <ul><li>Keep minion life high during mapping encounters in the endgame.</li></ul>
+        </main>
+        <footer>Footer legal links and newsletter signup text that should stay out of the guide body.</footer>
+        </body></html>"""
+        parsed = parse_guide(html, "other", "fallback.html")
+        self.assertGreater(parsed["text_length"], 80)
+        self.assertIn("real guide text", parsed["plain"])
+        self.assertNotIn("newsletter signup", parsed["plain"])
+
+    def test_empty_shell_is_rejected(self) -> None:
+        html = "<html><head><title>Maxroll</title></head><body><nav>Path of Exile 2 Diablo IV Last Epoch</nav></body></html>"
+        parsed = parse_guide(html, "maxroll", "https://maxroll.gg/x")
+        self.assertEqual(parsed["text_length"], 0)
+        with tempfile.TemporaryDirectory() as raw:
+            root = _write_root(Path(raw))
+            guide = {
+                "id": "sample",
+                "site": "maxroll",
+                "source": str(FIXTURES / "maxroll_html_guide.html"),
+                "status": "active",
+            }
+            empty = Path(raw) / "empty.html"
+            empty.write_text(html, encoding="utf-8")
+            with self.assertRaises(GuardError):
+                check_guide(root, guide, path=str(empty), progress=lambda *_: None)
+            with self.assertRaises(GuardError):
+                sync_guide(root, guide, path=str(empty), identity=True, progress=lambda *_: None)
+
     def test_dictionary_terms_from_tsv(self) -> None:
         dictionary = Dictionary(REPO / "src" / "L10n" / "ru_exact.tsv", REPO / "src" / "L10n" / "ru_stats.tsv")
         terms = dict(dictionary.terms_in("Stack Energy Shield. This is increased and more damage."))

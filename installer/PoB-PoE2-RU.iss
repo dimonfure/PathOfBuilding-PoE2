@@ -1,7 +1,7 @@
 ; Builds a per-user installer for the Russian edition: ISCC.exe installer\PoB-PoE2-RU.iss
 ; Layout matches the repository and the official PoB install: runtime\ + src\ + tools\guide_sync.
 #define AppName "Path of Building PoE2 (RU)"
-#define AppVersion "0.28.1.4-ru"
+#define AppVersion "0.28.1.5-ru"
 ; Inno treats {space} as a constant. "{{" emits a literal "{", so the installed file stays Path{space}of{space}Building-PoE2.exe.
 #define AppExe "runtime\Path{{space}of{{space}Building-PoE2.exe"
 #define Src ".."

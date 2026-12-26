@@ -245,6 +245,7 @@ def inspect_guide(
         raise GuardError("Cloudflare stub received; previous version kept")
     site = guide.get("site") or detect_site(origin)
     parsed = parse_guide(html, site, origin)
+    _guard_content(previous, parsed, html)
     _attach_pob_code(root, parsed)
     content_hash = sha256_text(html)
     prev_hash = previous.get("source_hash") if previous else None
@@ -296,6 +297,8 @@ def _guard_content(previous: dict[str, Any], parsed: dict[str, Any], html: str) 
         raise GuardError("Cloudflare stub received; previous version kept")
     old_len = int(previous.get("text_length") or 0)
     new_len = int(parsed.get("text_length") or 0)
+    if new_len <= 0:
+        raise GuardError("New text is 0 chars; write cancelled")
     if old_len > 0 and new_len < old_len * 0.5:
         raise GuardError(
             f"New text is {new_len} chars, less than 50% of previous {old_len}; write cancelled"
