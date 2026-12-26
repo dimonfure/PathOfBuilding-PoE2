@@ -469,10 +469,13 @@ class LiveOverlayTests(unittest.TestCase):
             deadline = time.monotonic() + 5
             while time.monotonic() < deadline and launcher.process_alive(pid):
                 time.sleep(0.05)
-            try:
-                os.waitpid(pid, os.WNOHANG)
-            except OSError:
-                pass
+            waitpid = getattr(os, "waitpid", None)
+            wnohang = getattr(os, "WNOHANG", None)
+            if callable(waitpid) and wnohang is not None:
+                try:
+                    waitpid(pid, wnohang)
+                except OSError:
+                    pass
 
     def _server(self) -> tuple[ThreadingHTTPServer, str]:
         server = ThreadingHTTPServer(("127.0.0.1", 0), _FakeOllama)
