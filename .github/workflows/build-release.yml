@@ -158,14 +158,48 @@ jobs:
           $zipName = "PoB-PoE2-RU-portable-$tag.zip"
           $setupUrl = "https://github.com/dimonfure/RuPathOfBuilding-PoE2/releases/download/$tag/$setupName"
           $zipUrl = "https://github.com/dimonfure/RuPathOfBuilding-PoE2/releases/download/$tag/$zipName"
-          $notes = @(
+          # Шаблон описания GitHub Release:
+          # 1) заметные ссылки на Setup.exe и portable.zip
+          # 2) тот же русский список изменений, что в верхней записи changelog.txt
+          #    (VERSION[номер] без суффикса -ru, как в manifest.xml)
+          # 3) пометка, что guide_sync.exe, .sha256 и Source code — служебные
+          $number = "${{ steps.version.outputs.number }}"
+          $changelogBody = New-Object System.Collections.Generic.List[string]
+          $inSection = $false
+          foreach ($line in Get-Content -Path "changelog.txt" -Encoding UTF8) {
+            if ($line -match '^VERSION\[(.+)\]\[(.+)\]$') {
+              if ($Matches[1] -eq $number) {
+                $inSection = $true
+                continue
+              }
+              if ($inSection) { break }
+              continue
+            }
+            if (-not $inSection) { continue }
+            if ([string]::IsNullOrWhiteSpace($line)) { continue }
+            if ($line -match '^---\s*(.+?)\s*---$') {
+              $changelogBody.Add("**$($Matches[1])**")
+            } elseif ($line -match '^\*\s+(.+)$') {
+              $changelogBody.Add("- $($Matches[1])")
+            } else {
+              $changelogBody.Add($line)
+            }
+          }
+          if ($changelogBody.Count -eq 0) {
+            throw "changelog.txt has no Russian notes for VERSION[$number]; add them before publishing the release"
+          }
+          $notes = (@(
             '**Скачать Path of Building PoE2 (RU)**'
             ''
             "- **Установщик для Windows:** [$setupName]($setupUrl)"
             "- **Портативная версия:** [$zipName]($zipUrl)"
             ''
-            'Файлы `guide_sync.exe`, `guide_sync.exe.sha256` и архивы Source code нужны программе для обновления внутри приложения. Их не нужно скачивать вручную.'
-          ) -join "`n"
+            '**Что нового**'
+            ''
+          ) + $changelogBody.ToArray() + @(
+            ''
+            'Файлы `guide_sync.exe`, `guide_sync.exe.sha256` и архивы Source code — служебные. Они нужны программе для обновления внутри приложения. Их не нужно скачивать вручную.'
+          )) -join "`n"
           gh release view $tag --repo "${{ github.repository }}" 2>$null
           if ($LASTEXITCODE -ne 0) {
             gh release create $tag --repo "${{ github.repository }}" --title "Path of Building PoE2 RU $tag" --notes $notes --latest

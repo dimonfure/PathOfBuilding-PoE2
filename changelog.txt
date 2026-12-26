@@ -1,10 +1,9 @@
 VERSION[0.28.1.2][2026/12/26]
 
---- Other changes ---
-* Allow Cyrillic input in item text, build names and other edit fields
-* Save, rename and list builds whose names contain Russian letters
-* Split Guides actions into Update guide and Translate guide
-* Fully delete a guide, including leftover files under a Cyrillic Documents path
+--- Изменения ---
+* Русский ввод: можно называть и сохранять сборки на русском, а также вводить кириллицу в полях ввода (включая создание и редактирование предметов).
+* Раздельные кнопки на вкладке «Гайды»: «Обновить гайд» обновляет гайд с сайта без запуска Ollama и сохраняет прежний перевод; «Перевести гайд» отдельно запускает перевод заново и честно сообщает, если изменений нет.
+* Полное удаление гайда: корректно удаляет файлы при русском пути в «Документах» — папку гайда и файл экспорта рядом — и обновляет данные браузерного расширения, не трогая общий кэш перевода.
 
 
 VERSION[0.28.1.1][2026/12/26]
