@@ -320,9 +320,12 @@ def translate_segments(
     cache: TranslationCache,
     translator: Translator,
     report: Report | None = None,
+    *,
+    ignore_cache: bool = False,
 ) -> tuple[dict[str, dict[str, Any]], int, int]:
     """Return (entries, translated, cached). Progress goes from 20% to 90%."""
     model = "identity" if translator.identity else translator.model
+    skip_cache = ignore_cache or bool(getattr(translator, "ignore_cache", False))
     entries: dict[str, dict[str, Any]] = {}
     pending: list[dict[str, Any]] = []
     cached_count = 0
@@ -336,7 +339,7 @@ def translate_segments(
 
     for seg in segments:
         seg["digest"] = block_hash("overlay\0" + seg["src"], model)
-        hit = cache.get(seg["digest"])
+        hit = None if skip_cache else cache.get(seg["digest"])
         if translator.identity:
             done(seg, seg["src"])
             if hit is None:

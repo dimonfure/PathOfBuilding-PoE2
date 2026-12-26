@@ -10,7 +10,8 @@
 (() => {
 	'use strict';
 	const root = globalThis;
-	if (root.__pobRuOverlay) {
+	if (root.__pobRuOverlay && typeof root.__pobRuOverlay.reinit === 'function') {
+		root.__pobRuOverlay.reinit();
 		return;
 	}
 
@@ -37,7 +38,8 @@
 	].join(',');
 	const MAX_RAW_CHARS = 10000;
 	const SYNC_FLUSH_LIMIT = 60;
-	const HOST_TAG = 'pob-ru-toggle';
+	const HOST_TAG = 'pob-ru-overlay-host';
+	const LEGACY_HOST_TAG = 'pob-ru-toggle';
 	const STORAGE_KEY = 'pobRuMode';
 
 	// ------------------------------------------------------------ text helpers
@@ -189,6 +191,7 @@
 	let entries = new Map();
 	let mode = 'ru';
 	let launchId = '';
+	let startGen = 0;
 	let observer = null;
 	let timer = 0;
 	let flushCount = 0;
@@ -203,7 +206,7 @@
 		if (!el || el.nodeType !== 1) {
 			return false;
 		}
-		return SKIP_TAGS.has(el.tagName.toUpperCase()) || el.localName === HOST_TAG || el.isContentEditable === true;
+		return SKIP_TAGS.has(el.tagName.toUpperCase()) || el.localName === HOST_TAG || el.localName === LEGACY_HOST_TAG || el.isContentEditable === true;
 	}
 
 	function textOf(node, limit) {
@@ -496,7 +499,7 @@
 				}
 			} else if (r.type === 'childList') {
 				for (const n of r.addedNodes) {
-					if (n.nodeType === 1 && n.localName !== HOST_TAG) {
+					if (n.nodeType === 1 && n.localName !== HOST_TAG && n.localName !== LEGACY_HOST_TAG) {
 						queue.add(n);
 					} else if (n.nodeType === 3 && r.target.nodeType === 1) {
 						queue.add(r.target);
@@ -589,8 +592,8 @@
 			observer.observe(document.documentElement, { subtree: true, childList: true, characterData: true });
 		}
 		updatePill();
-		if (persist && root.chrome && chrome.storage && chrome.storage.local) {
-			chrome.storage.local.set({ [STORAGE_KEY]: { launch: launchId, mode } }).catch(() => {});
+		if (persist) {
+			writeStoredMode({ launch: launchId, mode });
 		}
 	}
 
@@ -608,7 +611,18 @@
 			: 'Показать перевод (Русский)';
 	}
 
+	function overlayHost() {
+		if (!document.querySelector) {
+			return null;
+		}
+		return document.querySelector(HOST_TAG) || document.querySelector(LEGACY_HOST_TAG);
+	}
+
 	function makePill() {
+		if (pillButton || overlayHost()) {
+			updatePill();
+			return;
+		}
 		const host = document.createElement(HOST_TAG);
 		host.style.cssText = 'all: initial; position: fixed; right: 14px; bottom: 14px; z-index: 2147483647;';
 		const shadow = host.attachShadow({ mode: 'closed' });
@@ -650,30 +664,91 @@
 		return data;
 	}
 
-	async function init() {
+	async function readStoredMode() {
+		try {
+			if (root.chrome && chrome.storage && chrome.storage.local) {
+				const stored = (await chrome.storage.local.get(STORAGE_KEY))[STORAGE_KEY];
+				if (stored && stored.launch === launchId && (stored.mode === 'en' || stored.mode === 'ru')) {
+					return stored.mode;
+				}
+			}
+		} catch (err) {
+			// Extension storage is unavailable after a CDP inject.
+		}
+		try {
+			const raw = root.localStorage && localStorage.getItem(STORAGE_KEY);
+			if (!raw) {
+				return null;
+			}
+			const stored = JSON.parse(raw);
+			if (stored && stored.launch === launchId && (stored.mode === 'en' || stored.mode === 'ru')) {
+				return stored.mode;
+			}
+		} catch (err) {
+			// Private mode or blocked storage: keep the launch default.
+		}
+		return null;
+	}
+
+	function writeStoredMode(payload) {
+		try {
+			if (root.chrome && chrome.storage && chrome.storage.local) {
+				chrome.storage.local.set({ [STORAGE_KEY]: payload }).catch(() => {});
+				return;
+			}
+		} catch (err) {
+			// Fall through to localStorage.
+		}
+		try {
+			if (root.localStorage) {
+				localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+			}
+		} catch (err) {
+			// Ignore quota / private-mode failures; the pill still works for this page.
+		}
+	}
+
+	async function applyLaunch() {
 		const data = await loadData();
 		entries = new Map(Object.entries(data.entries || {}));
 		launchId = String(data.launch || '');
 		let initial = data.defaultMode === 'en' ? 'en' : 'ru';
-		try {
-			const stored = (await chrome.storage.local.get(STORAGE_KEY))[STORAGE_KEY];
-			if (stored && stored.launch === launchId && (stored.mode === 'en' || stored.mode === 'ru')) {
-				initial = stored.mode;
-			}
-		} catch (err) {
-			// No storage: use the launch default.
+		const stored = await readStoredMode();
+		if (stored) {
+			initial = stored;
 		}
 		mode = initial;
-		// Let the site finish hydrating before touching the page.
+		return initial;
+	}
+
+	function startOverlay(initial) {
+		makePill();
+		setMode(initial, false);
+	}
+
+	async function init() {
+		const gen = ++startGen;
+		const initial = await applyLaunch();
+		if (gen !== startGen) {
+			return;
+		}
+		// Maxroll often stays "interactive" for >10s because of ads; do not wait for window load.
 		const start = () => setTimeout(() => {
-			makePill();
-			setMode(initial, false);
+			if (gen === startGen) {
+				startOverlay(initial);
+			}
 		}, 250);
-		if (document.readyState === 'complete') {
+		if (document.readyState !== 'loading') {
 			start();
 		} else {
-			root.addEventListener('load', start, { once: true });
+			document.addEventListener('DOMContentLoaded', start, { once: true });
 		}
+	}
+
+	async function reinit() {
+		startGen++;
+		const initial = await applyLaunch();
+		startOverlay(initial);
 	}
 
 	root.__pobRuOverlay = {
@@ -689,6 +764,7 @@
 			entries = new Map(Object.entries(map || {}));
 		},
 		setMode,
+		reinit,
 		get mode() {
 			return mode;
 		},

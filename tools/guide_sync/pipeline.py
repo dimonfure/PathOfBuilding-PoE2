@@ -399,12 +399,15 @@ def _translate_blocks(
     translator: Translator,
     previous: dict[str, Any],
     progress: Progress | None,
+    *,
+    ignore_cache: bool = False,
 ) -> tuple[int, int, list[str]]:
     translated_blocks = 0
     cached_blocks = 0
     what_changed_parts: list[str] = []
     total = max(len(blocks), 1)
     pending: list[dict[str, Any]] = []
+    skip_cache = ignore_cache or bool(getattr(translator, "ignore_cache", False))
 
     def flush_pending() -> None:
         nonlocal translated_blocks
@@ -440,7 +443,7 @@ def _translate_blocks(
     for i, block in enumerate(blocks, start=1):
         plain = llm_text(block)
         digest = block_hash(block["source"], translator.model if not translator.identity else "identity")
-        cached = cache.get(digest)
+        cached = None if skip_cache else cache.get(digest)
         terms = dictionary.terms_in(plain)
         if translator.identity:
             apply_translation(block, block["source"], terms)
@@ -480,6 +483,7 @@ def _sync_live(
     identity: bool,
     session: OllamaSession | None,
     progress: Progress | None,
+    force: bool = False,
 ) -> dict[str, Any]:
     previous = info["previous"]
     parsed = info["parsed"]
@@ -508,14 +512,22 @@ def _sync_live(
     own_session = None
     if session is None and not identity:
         session = own_session = make_session(config)
-    translator = Translator(config, identity=identity, system_prompt=instructions.system, session=session)
+    translator = Translator(
+        config,
+        identity=identity,
+        system_prompt=instructions.system,
+        session=session,
+        ignore_cache=force,
+    )
     cache = TranslationCache(cache_path(root))
     old_keys = set((load_translations(out_dir).get("entries") or {}).keys())
     def report(message: str, percent: int) -> None:
         emit_progress(progress, message, percent)
 
     try:
-        entries, translated, cached = translate_segments(segments, dictionary, cache, translator, report)
+        entries, translated, cached = translate_segments(
+            segments, dictionary, cache, translator, report, ignore_cache=force
+        )
     except Exception:
         cache.save()
         raise
@@ -626,6 +638,7 @@ def sync_guide(
             identity=identity,
             session=session,
             progress=progress,
+            force=force,
         )
 
     if no_translate:
@@ -682,10 +695,16 @@ def sync_guide(
     own_session = None
     if session is None and not identity:
         session = own_session = make_session(config)
-    translator = Translator(config, identity=identity, system_prompt=instructions.system, session=session)
+    translator = Translator(
+        config,
+        identity=identity,
+        system_prompt=instructions.system,
+        session=session,
+        ignore_cache=force,
+    )
     try:
         translated_blocks, cached_blocks, what_changed_parts = _translate_blocks(
-            blocks, dictionary, cache, translator, previous, progress
+            blocks, dictionary, cache, translator, previous, progress, ignore_cache=force
         )
     except Exception:
         cache.save()

@@ -273,9 +273,13 @@ class OfflineGuideSyncTests(unittest.TestCase):
             cache = TranslationCache(root / "tools" / "guide_sync" / "translation_cache.json")
             self.assertGreater(len(cache.entries), 0)
 
-            second = sync_guide(root, guide, identity=True, force=True, progress=lambda *_: None)
+            second = sync_guide(root, guide, identity=True, progress=lambda *_: None)
             self.assertEqual(second["translated_blocks"], 0)
-            self.assertGreater(second["cached_blocks"], 0)
+            self.assertTrue(second.get("skipped_translation") or second["cached_blocks"] > 0)
+
+            forced = sync_guide(root, guide, identity=True, force=True, progress=lambda *_: None)
+            self.assertGreater(forced["translated_blocks"], 0)
+            self.assertEqual(forced["cached_blocks"], 0)
 
             checked = check_guide(root, guide, progress=lambda *_: None)
             self.assertFalse(checked["changed"])

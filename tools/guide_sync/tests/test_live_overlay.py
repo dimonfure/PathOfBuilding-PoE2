@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import io
 import json
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -29,7 +32,8 @@ from extension import GLOSSARY_JS, TRANSLATIONS_JS, TRANSLATIONS_JSON, build_ext
 from glossary import apply_stat_template, compile_stat_templates, lookup_stat, stat_key  # noqa: E402
 from instructions import DEFAULT_SYSTEM_PROMPT, load_instructions, parse_instructions  # noqa: E402
 from ollama import OllamaSession, api_root  # noqa: E402
-from overlay import extract_segments, load_translations, overlay_entries, save_translations  # noqa: E402
+from cache import TranslationCache
+from overlay import extract_segments, load_translations, overlay_entries, save_translations, translate_segments  # noqa: E402
 from pack import export_guide, import_guide  # noqa: E402
 from paths import set_data_dir  # noqa: E402
 from store import save_guides  # noqa: E402
@@ -133,6 +137,267 @@ class _FakeOllama(BaseHTTPRequestHandler):
                 lines.append(num + "] RU:" + rest.strip())
         content = "\n".join(lines) if lines else "RU:" + text.strip()
         self._send(200, json.dumps({"choices": [{"message": {"content": content}}]}).encode())
+
+
+def _ws_accept(key: str) -> str:
+    return base64.b64encode(hashlib.sha1((key + launcher.WS_GUID).encode("ascii")).digest()).decode("ascii")
+
+
+def _read_http_head(conn: socket.socket) -> bytes:
+    data = b""
+    while b"\r\n\r\n" not in data:
+        chunk = conn.recv(4096)
+        if not chunk:
+            break
+        data += chunk
+    return data
+
+
+def _server_ws_frame(payload: bytes, opcode: int = 1) -> bytes:
+    header = bytearray([0x80 | opcode])
+    length = len(payload)
+    if length < 126:
+        header.append(length)
+    elif length < 65536:
+        header.append(126)
+        header.extend(length.to_bytes(2, "big"))
+    else:
+        header.append(127)
+        header.extend(length.to_bytes(8, "big"))
+    return bytes(header) + payload
+
+
+def _read_client_message(conn: socket.socket) -> tuple[int, bytes]:
+    buf = b""
+    frames = []
+    while True:
+        parsed, buf = launcher.decode_ws_frame(buf)
+        if parsed is None:
+            chunk = conn.recv(65536)
+            if not chunk:
+                raise ConnectionError("client closed")
+            buf += chunk
+            continue
+        frames.append(parsed)
+        if frames[0][1] or parsed[1]:
+            return launcher.decode_ws_message(frames)
+
+
+class _FakeCdpJsonRpc:
+    """Tiny CDP stand-in that answers JSON-RPC, including a fragmented reply."""
+
+    def __init__(self) -> None:
+        self.methods: list[str] = []
+        self._sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self._sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self._sock.bind(("127.0.0.1", 0))
+        self._sock.listen(4)
+        self.port = int(self._sock.getsockname()[1])
+        self.ws_url = f"ws://127.0.0.1:{self.port}/devtools/page/test"
+        self._thread = threading.Thread(target=self._serve, daemon=True)
+        self._thread.start()
+
+    def close(self) -> None:
+        try:
+            self._sock.close()
+        except OSError:
+            pass
+
+    def _serve(self) -> None:
+        try:
+            conn, _addr = self._sock.accept()
+        except OSError:
+            return
+        with conn:
+            head = _read_http_head(conn).decode("latin1", "replace")
+            key = ""
+            for line in head.split("\r\n"):
+                if line.lower().startswith("sec-websocket-key:"):
+                    key = line.split(":", 1)[1].strip()
+            conn.sendall(
+                (
+                    "HTTP/1.1 101 Switching Protocols\r\n"
+                    "Upgrade: websocket\r\n"
+                    "Connection: Upgrade\r\n"
+                    f"Sec-WebSocket-Accept: {_ws_accept(key)}\r\n"
+                    "\r\n"
+                ).encode("ascii")
+            )
+            while True:
+                try:
+                    opcode, payload = _read_client_message(conn)
+                except (ConnectionError, OSError, launcher.CdpError):
+                    return
+                if opcode == launcher.OPCODE_CLOSE:
+                    return
+                message = json.loads(payload.decode("utf-8"))
+                method = str(message.get("method") or "")
+                self.methods.append(method)
+                result: dict = {}
+                if method == "Page.addScriptToEvaluateOnNewDocument":
+                    result = {"identifier": "1"}
+                elif method == "Runtime.evaluate":
+                    expression = str((message.get("params") or {}).get("expression") or "")
+                    if expression == "location.href":
+                        result = {"result": {"type": "string", "value": "https://example.com/"}}
+                    elif expression == "Boolean(window.__pobRuOverlay)":
+                        result = {"result": {"type": "boolean", "value": True}}
+                    else:
+                        result = {"result": {"type": "number", "value": 2}}
+                reply = json.dumps({"id": message.get("id"), "result": result}).encode("utf-8")
+                if method == "Runtime.evaluate" and len(reply) > 2:
+                    mid = len(reply) // 2
+                    first = bytearray(_server_ws_frame(reply[:mid], opcode=1))
+                    first[0] = 0x01  # FIN=0, text opcode
+                    conn.sendall(bytes(first))
+                    conn.sendall(_server_ws_frame(reply[mid:], opcode=0))
+                else:
+                    conn.sendall(_server_ws_frame(reply))
+
+
+class _FakeCdpBrowser:
+    """HTTP + WebSocket CDP endpoint used instead of a real Edge process."""
+
+    def __init__(self, url: str) -> None:
+        self.url = url
+        self.methods: list[str] = []
+        self.new_tabs = 0
+        self.port = 0
+        self._sock: socket.socket | None = None
+        self._thread: threading.Thread | None = None
+        self._alive = False
+        self._targets = [
+            {
+                "id": "page-1",
+                "type": "page",
+                "url": url,
+                "webSocketDebuggerUrl": "",
+            }
+        ]
+
+    def start_from_command(self, command: list[str]) -> None:
+        port = None
+        for arg in command:
+            if arg.startswith("--remote-debugging-port="):
+                port = int(arg.split("=", 1)[1])
+        if port is None:
+            raise AssertionError(f"missing debug port in {command}")
+        self.start(port)
+
+    def start(self, port: int) -> None:
+        if self._alive:
+            return
+        self.port = port
+        self._sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self._sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self._sock.bind(("127.0.0.1", port))
+        self._sock.listen(8)
+        self._alive = True
+        self._targets[0]["webSocketDebuggerUrl"] = f"ws://127.0.0.1:{port}/devtools/page/page-1"
+        self._thread = threading.Thread(target=self._serve, daemon=True)
+        self._thread.start()
+
+    def close(self) -> None:
+        self._alive = False
+        if self._sock is not None:
+            try:
+                self._sock.close()
+            except OSError:
+                pass
+
+    def _serve(self) -> None:
+        assert self._sock is not None
+        while self._alive:
+            try:
+                conn, _addr = self._sock.accept()
+            except OSError:
+                return
+            threading.Thread(target=self._handle, args=(conn,), daemon=True).start()
+
+    def _handle(self, conn: socket.socket) -> None:
+        with conn:
+            raw = _read_http_head(conn)
+            head = raw.decode("latin1", "replace")
+            request_line = head.split("\r\n", 1)[0]
+            parts = request_line.split(" ")
+            method = parts[0] if parts else "GET"
+            path = parts[1] if len(parts) > 1 else "/"
+            if "upgrade: websocket" in head.lower():
+                self._websocket(conn, head)
+                return
+            body = b""
+            status = "200 OK"
+            if path.startswith("/json/version"):
+                body = json.dumps(
+                    {
+                        "Browser": "FakeEdge/159",
+                        "webSocketDebuggerUrl": f"ws://127.0.0.1:{self.port}/devtools/browser",
+                    }
+                ).encode()
+            elif path.startswith("/json/list"):
+                body = json.dumps(self._targets).encode()
+            elif path.startswith("/json/new"):
+                self.new_tabs += 1
+                target_id = f"page-{self.new_tabs + 1}"
+                target = {
+                    "id": target_id,
+                    "type": "page",
+                    "url": self.url,
+                    "webSocketDebuggerUrl": f"ws://127.0.0.1:{self.port}/devtools/page/{target_id}",
+                }
+                self._targets.append(target)
+                body = json.dumps(target).encode()
+            else:
+                status = "404 Not Found"
+                body = b"{}"
+            conn.sendall(
+                (
+                    f"HTTP/1.1 {status}\r\n"
+                    "Content-Type: application/json\r\n"
+                    f"Content-Length: {len(body)}\r\n"
+                    "Connection: close\r\n"
+                    "\r\n"
+                ).encode("ascii")
+                + body
+            )
+
+    def _websocket(self, conn: socket.socket, head: str) -> None:
+        key = ""
+        for line in head.split("\r\n"):
+            if line.lower().startswith("sec-websocket-key:"):
+                key = line.split(":", 1)[1].strip()
+        conn.sendall(
+            (
+                "HTTP/1.1 101 Switching Protocols\r\n"
+                "Upgrade: websocket\r\n"
+                "Connection: Upgrade\r\n"
+                f"Sec-WebSocket-Accept: {_ws_accept(key)}\r\n"
+                "\r\n"
+            ).encode("ascii")
+        )
+        while True:
+            try:
+                opcode, payload = _read_client_message(conn)
+            except (ConnectionError, OSError, launcher.CdpError):
+                return
+            if opcode == launcher.OPCODE_CLOSE:
+                return
+            message = json.loads(payload.decode("utf-8"))
+            method = str(message.get("method") or "")
+            self.methods.append(method)
+            result: dict = {}
+            if method == "Page.addScriptToEvaluateOnNewDocument":
+                result = {"identifier": "script-1"}
+            elif method == "Runtime.evaluate":
+                expression = str((message.get("params") or {}).get("expression") or "")
+                if expression == "location.href":
+                    result = {"result": {"type": "string", "value": self.url}}
+                elif expression == "Boolean(window.__pobRuOverlay)":
+                    result = {"result": {"type": "boolean", "value": True}}
+                else:
+                    result = {"result": {"type": "undefined"}}
+            reply = json.dumps({"id": message.get("id"), "result": result}).encode("utf-8")
+            conn.sendall(_server_ws_frame(reply))
 
 
 class LiveOverlayTests(unittest.TestCase):
@@ -356,10 +621,17 @@ class LiveOverlayTests(unittest.TestCase):
         self.assertIn("unload model", log)
 
         _FakeOllama.requests = []
-        code, payload, log = _cli(self.root, self.data, "sync", "--id", "ice", "--force")
+        code, payload, log = _cli(self.root, self.data, "sync", "--id", "ice")
         self.assertEqual(code, 0, log)
         self.assertEqual(payload["results"][0]["translated_blocks"], 0)
-        self.assertFalse([p for p, _ in _FakeOllama.requests if p.startswith("POST")], "fully cached sync must not touch Ollama")
+        self.assertFalse([p for p, _ in _FakeOllama.requests if p.startswith("POST")], "unchanged sync must not touch Ollama")
+
+        _FakeOllama.requests = []
+        code, payload, log = _cli(self.root, self.data, "sync", "--id", "ice", "--force")
+        self.assertEqual(code, 0, log)
+        self.assertGreater(payload["results"][0]["translated_blocks"], 0, log)
+        self.assertEqual(payload["results"][0]["cached_blocks"], 0, log)
+        self.assertTrue([p for p, _ in _FakeOllama.requests if p.startswith("POST")], "sync --force must retranslate and call Ollama")
 
     def test_model_is_unloaded_when_translation_fails(self) -> None:
         _server, base = self._server()
@@ -455,33 +727,47 @@ class LiveOverlayTests(unittest.TestCase):
         url = "https://maxroll.gg/poe2/build-guides/ice-strike"
         save_guides(self.data / "guides.json", [{"id": "ice", "site": "maxroll", "source": url, "status": "active"}])
         browser = launcher.Browser("/opt/edge/msedge", "edge")
+        fake = _FakeCdpBrowser(url)
+        self.addCleanup(fake.close)
 
         def forbidden(*_args, **_kwargs):
-            raise AssertionError("open must not contact Ollama or any server")
+            raise AssertionError("open must not contact Ollama")
+
+        def spawn(command):
+            fake.start_from_command(command)
+            return mock.Mock()
 
         with mock.patch.object(launcher, "find_browser", return_value=browser), \
-                mock.patch.object(launcher, "spawn_detached") as spawn, \
-                mock.patch.object(urllib.request, "urlopen", side_effect=forbidden), \
+                mock.patch.object(launcher, "spawn_detached", side_effect=spawn) as spawned, \
                 mock.patch.object(OllamaSession, "ensure", side_effect=forbidden), \
                 mock.patch.object(OllamaSession, "unload", side_effect=forbidden), \
                 mock.patch.object(ollama.subprocess, "Popen", side_effect=forbidden):
             code, payload, log = _cli(self.root, self.data, "open", "--id", "ice")
             self.assertEqual(code, 0, log)
-            command = spawn.call_args.args[0]
+            command = spawned.call_args.args[0]
             ext = self.data / "browser_extension"
             self.assertEqual(command[0], browser.path)
-            self.assertIn(f"--load-extension={ext.resolve()}", command)
+            self.assertNotIn("--load-extension", " ".join(command))
             self.assertIn(f"--user-data-dir={(self.data / 'browser_profile').resolve()}", command)
+            self.assertTrue(any(arg.startswith("--remote-debugging-port=") for arg in command))
             self.assertEqual(command[-1], f"--app={url}")
-            self.assertTrue(payload["overlay"])
+            self.assertTrue(payload["overlay"], log)
+            self.assertEqual(payload.get("overlay_method"), "cdp")
             self.assertFalse(payload["has_translation"])
             self.assertEqual(payload["mode"], "ru")
             self.assertTrue((ext / "content.js").is_file())
+            self.assertIn("Page.addScriptToEvaluateOnNewDocument", fake.methods)
+            self.assertGreaterEqual(fake.methods.count("Runtime.evaluate"), 3)
 
+            spawned.reset_mock()
             code, payload, log = _cli(self.root, self.data, "--no-translate", "open", "--id", "ice")
             self.assertEqual(code, 0, log)
             self.assertEqual(payload["mode"], "en")
+            self.assertTrue(payload["overlay"], log)
+            self.assertTrue(payload.get("reused_browser"), payload)
+            spawned.assert_not_called()
             self.assertEqual(_js_payload(ext / TRANSLATIONS_JS, "__POB_RU_TRANSLATIONS")["defaultMode"], "en")
+            self.assertGreaterEqual(fake.new_tabs, 1)
 
         save_guides(self.data / "guides.json", [{"id": "local", "site": "other", "source": "C:/g.html", "status": "active"}])
         code, payload, _log = _cli(self.root, self.data, "open", "--id", "local")
@@ -490,15 +776,106 @@ class LiveOverlayTests(unittest.TestCase):
 
     def test_browser_flags(self) -> None:
         ext, profile = Path("/x/ext"), Path("/x/profile")
-        edge = launcher.browser_command(launcher.Browser("msedge.exe", "edge"), "https://a", ext, profile)
-        chrome = launcher.browser_command(launcher.Browser("chrome.exe", "chrome"), "https://a", ext, profile)
-        self.assertNotIn("--enable-unsafe-extension-debugging", edge)
-        self.assertIn("--enable-unsafe-extension-debugging", chrome)
-        self.assertIn(f"--disable-extensions-except={ext}", chrome)
+        edge = launcher.browser_command(launcher.Browser("msedge.exe", "edge"), "https://a", profile, 9333)
+        chrome = launcher.browser_command(launcher.Browser("chrome.exe", "chrome"), "https://a", profile, 9333)
+        self.assertIn("--remote-debugging-port=9333", edge)
+        self.assertIn("--remote-debugging-port=9333", chrome)
+        self.assertNotIn("--load-extension", " ".join(edge + chrome))
+        self.assertNotIn("--enable-unsafe-extension-debugging", chrome)
         with mock.patch.object(launcher, "find_browser", return_value=None), mock.patch.object(launcher.webbrowser, "open") as fallback:
             result = launcher.open_live_guide("https://a", ext, profile)
         fallback.assert_called_once_with("https://a")
         self.assertFalse(result["overlay"])
+
+    def test_cdp_websocket_framing_and_json_rpc(self) -> None:
+        small = launcher.encode_ws_frame(b'{"id":1}', mask_key=b"\x01\x02\x03\x04")
+        parsed, rest = launcher.decode_ws_frame(small)
+        self.assertEqual(rest, b"")
+        self.assertEqual(parsed[0], launcher.OPCODE_TEXT)
+        self.assertTrue(parsed[1])
+        self.assertEqual(parsed[2], b'{"id":1}')
+
+        medium = b"x" * 200
+        parsed, rest = launcher.decode_ws_frame(launcher.encode_ws_frame(medium, mask_key=b"abcd"))
+        self.assertEqual(parsed[2], medium)
+        self.assertEqual(rest, b"")
+
+        large = b"y" * 70000
+        encoded = launcher.encode_ws_frame(large, mask_key=b"mask")
+        self.assertEqual(encoded[1] & 0x7F, 127)
+        parsed, rest = launcher.decode_ws_frame(encoded)
+        self.assertEqual(parsed[2], large)
+
+        first = launcher.encode_ws_frame(b'{"id":', opcode=launcher.OPCODE_TEXT, fin=False, mask_key=b"1234")
+        second = launcher.encode_ws_frame(b"7}", opcode=launcher.OPCODE_CONTINUATION, fin=True, mask_key=b"1234")
+        frame1, leftover = launcher.decode_ws_frame(first + second)
+        frame2, leftover = launcher.decode_ws_frame(leftover)
+        self.assertEqual(leftover, b"")
+        opcode, payload = launcher.decode_ws_message([frame1, frame2])
+        self.assertEqual(opcode, launcher.OPCODE_TEXT)
+        self.assertEqual(payload, b'{"id":7}')
+
+        server = _FakeCdpJsonRpc()
+        self.addCleanup(server.close)
+        client = launcher.connect_cdp(server.ws_url)
+        self.addCleanup(client.close)
+        enabled = client.call("Page.enable", {})
+        self.assertEqual(enabled, {})
+        added = client.call("Page.addScriptToEvaluateOnNewDocument", {"source": "window.__x=1"})
+        self.assertEqual(added.get("identifier"), "1")
+        evaluated = client.call("Runtime.evaluate", {"expression": "1+1", "returnByValue": True})
+        self.assertEqual(evaluated.get("result", {}).get("value"), 2)
+        self.assertTrue(launcher._url_matches("https://maxroll.gg/poe2/build-guides/ice-strike", "https://maxroll.gg/poe2/build-guides/ice-strike"))
+        self.assertFalse(launcher._url_matches("https://maxroll.gg/", "https://maxroll.gg/poe2/build-guides/ice-strike"))
+        self.assertFalse(launcher._url_matches("about:blank", "https://maxroll.gg/poe2/build-guides/ice-strike"))
+        parsed = launcher.script_for_new_document(
+            "glossary_data.js",
+            'globalThis.__POB_RU_GLOSSARY = {"exact":{"A":"Б"}};\n',
+        )
+        self.assertIn("JSON.parse(", parsed)
+        self.assertIn("__POB_RU_GLOSSARY", parsed)
+        self.assertEqual(server.methods, ["Page.enable", "Page.addScriptToEvaluateOnNewDocument", "Runtime.evaluate"])
+
+    def test_force_sync_ignores_translation_cache(self) -> None:
+        class _Recorder:
+            identity = False
+            model = "m"
+            ignore_cache = False
+
+            def __init__(self) -> None:
+                self.calls = 0
+
+            def translate_batch(self, items):
+                self.calls += 1
+                return ["RU:" + text for text, _terms in items]
+
+            def translate_block(self, text, terms):
+                self.calls += 1
+                return "RU:" + text
+
+        dictionary = Dictionary(L10N / "ru_exact.tsv", L10N / "ru_stats.tsv")
+        cache = TranslationCache(self.data / "translation_cache.json")
+        segments = [{"key": "use fireball now.", "en": "Use Fireball now.", "src": "Use Fireball now.", "slots": []}]
+        translator = _Recorder()
+        _entries, translated, cached = translate_segments(segments, dictionary, cache, translator)
+        self.assertEqual(translated, 1)
+        self.assertEqual(cached, 0)
+        self.assertEqual(translator.calls, 1)
+        cache.save()
+
+        translator.calls = 0
+        _entries, translated, cached = translate_segments(segments, dictionary, cache, translator)
+        self.assertEqual(translated, 0)
+        self.assertEqual(cached, 1)
+        self.assertEqual(translator.calls, 0)
+
+        translator.calls = 0
+        translator.ignore_cache = True
+        _entries, translated, cached = translate_segments(segments, dictionary, cache, translator, ignore_cache=True)
+        self.assertEqual(translated, 1)
+        self.assertEqual(cached, 0)
+        self.assertEqual(translator.calls, 1)
+        self.assertEqual(cache.get(segments[0]["digest"]), "RU:Use Fireball now.")
 
     def test_export_import_translation_map(self) -> None:
         set_data_dir(self.data)
@@ -552,6 +929,124 @@ class LiveOverlayTests(unittest.TestCase):
             result["tpl"],
             [{"k": None, "text": "Используйте "}, {"k": 1, "text": "Огненный шар"}, {"k": None, "text": " сейчас."}],
         )
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_content_script_starts_on_interactive_and_is_idempotent(self) -> None:
+        set_data_dir(self.data)
+        ext = self.data / "browser_extension"
+        build_extension(self.root, ext, [], mode="ru")
+        script = r"""
+const vm = require('vm');
+const fs = require('fs');
+const path = require('path');
+const dir = process.argv[1];
+
+function makeDom(readyState) {
+  const hosts = [];
+  const listeners = {};
+  const documentElement = {
+    nodeType: 1, tagName: 'HTML', localName: 'html', firstChild: null,
+    appendChild(node) { hosts.push(node); node.parentElement = this; return node; },
+  };
+  const body = {
+    nodeType: 1, tagName: 'BODY', localName: 'body', firstChild: null, parentElement: documentElement,
+    querySelector() { return null; },
+  };
+  documentElement.firstChild = body;
+  const document = {
+    readyState,
+    documentElement,
+    body,
+    addEventListener(name, fn) { (listeners[name] ||= []).push(fn); },
+    createElement(tag) {
+      const button = {
+        title: '',
+        addEventListener() {},
+        querySelectorAll() {
+          return [
+            { dataset: { mode: 'ru' }, className: '' },
+            { dataset: { mode: 'en' }, className: '' },
+          ];
+        },
+      };
+      return {
+        nodeType: 1,
+        tagName: String(tag).toUpperCase(),
+        localName: String(tag).toLowerCase(),
+        style: {},
+        attachShadow() {
+          return { innerHTML: '', querySelector() { return button; } };
+        },
+      };
+    },
+    querySelector(sel) { return hosts.find((host) => host.localName === sel) || null; },
+  };
+  return { document, hosts, fire(name) { for (const fn of listeners[name] || []) fn(); }, listeners };
+}
+
+function load(ctx) {
+  for (const file of ['glossary_data.js', 'translations_data.js', 'content.js']) {
+    vm.runInContext(fs.readFileSync(path.join(dir, file), 'utf8'), ctx);
+  }
+}
+
+(async () => {
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const interactive = makeDom('interactive');
+  const ctx = {
+    document: interactive.document,
+    MutationObserver: class { observe() {} disconnect() {} takeRecords() { return []; } },
+    setTimeout, clearTimeout, console, Map, Set, WeakMap, Promise, JSON, URL,
+  };
+  ctx.globalThis = ctx;
+  ctx.window = ctx;
+  vm.createContext(ctx);
+  load(ctx);
+  await sleep(50);
+  if (interactive.hosts.length !== 0) {
+    throw new Error('overlay started before the hydration pause');
+  }
+  await sleep(350);
+  if (interactive.hosts.length !== 1) {
+    throw new Error('interactive page did not start overlay, hosts=' + interactive.hosts.length);
+  }
+  if ((interactive.listeners.load || []).length) {
+    throw new Error('overlay still waits for window load');
+  }
+  load(ctx);
+  await sleep(50);
+  if (interactive.hosts.length !== 1) {
+    throw new Error('second inject duplicated the RU/EN host');
+  }
+
+  const loading = makeDom('loading');
+  const ctx2 = {
+    document: loading.document,
+    MutationObserver: class { observe() {} disconnect() {} takeRecords() { return []; } },
+    setTimeout, clearTimeout, console, Map, Set, WeakMap, Promise, JSON, URL,
+  };
+  ctx2.globalThis = ctx2;
+  ctx2.window = ctx2;
+  vm.createContext(ctx2);
+  load(ctx2);
+  await sleep(350);
+  if (loading.hosts.length !== 0) {
+    throw new Error('loading page started overlay before DOMContentLoaded');
+  }
+  loading.fire('DOMContentLoaded');
+  await sleep(350);
+  if (loading.hosts.length !== 1) {
+    throw new Error('DOMContentLoaded did not start overlay');
+  }
+  console.log(JSON.stringify({ ok: true, hosts: interactive.hosts.length }));
+})().catch((err) => { console.error(err); process.exit(1); });
+"""
+        out = subprocess.run(
+            ["node", "-e", script, str(ext)],
+            capture_output=True, text=True, encoding="utf-8", timeout=20, check=False,
+        )
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertEqual(json.loads(out.stdout)["hosts"], 1)
 
 
 if __name__ == "__main__":

@@ -111,6 +111,7 @@ class Translator:
         *,
         system_prompt: str | None = None,
         session: "OllamaSession | None" = None,
+        ignore_cache: bool = False,
     ) -> None:
         self.base_url = str(config.get("base_url") or "http://localhost:11434/v1").rstrip("/")
         self.model = str(config.get("model") or "qwen2.5:14b")
@@ -120,6 +121,7 @@ class Translator:
         temperature = config.get("temperature")
         self.temperature = 0.2 if temperature is None else float(temperature)
         self.identity = identity
+        self.ignore_cache = ignore_cache
         self.system_prompt = (system_prompt or "").strip() or DEFAULT_SYSTEM_PROMPT
         self.session = session
 
