@@ -1,5 +1,9 @@
 # Contributing to Path of Building for Path of Exile 2
 
+## Russian fork (ru-mod)
+
+This repository is the Russian fork of Path of Building PoE2. Permanent fork rules for Grok Build are in [`.cursor/rules/ru-pob2-project.mdc`](.cursor/rules/ru-pob2-project.mdc). The upstream contributing rules below still apply. Do not open a pull request from an agent; the human contributor does that.
+
 ## Pull request authorship
 
 **The human contributor must review the diff, write the title and description in their own words, and personally open the pull request against `dev`.**
