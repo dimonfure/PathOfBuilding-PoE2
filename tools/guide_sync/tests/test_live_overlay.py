@@ -251,6 +251,89 @@ class LiveOverlayTests(unittest.TestCase):
 
     # ------------------------------------------------------------ pre-translation + VRAM
 
+    def test_force_and_stale_sync_refetch_after_http_304(self) -> None:
+        class _EtagGuide(BaseHTTPRequestHandler):
+            page = LEXICAL_PAGE
+            etag = '"guide-v1"'
+            last_modified = "Sat, 26 Dec 2026 00:00:00 GMT"
+            conditional_hits = 0
+            full_hits = 0
+
+            def log_message(self, format: str, *args) -> None:  # noqa: A003
+                return
+
+            def do_GET(self) -> None:  # noqa: N802
+                inm = self.headers.get("If-None-Match")
+                ims = self.headers.get("If-Modified-Since")
+                if inm == type(self).etag or ims == type(self).last_modified:
+                    type(self).conditional_hits += 1
+                    self.send_response(304)
+                    self.send_header("ETag", type(self).etag)
+                    self.send_header("Last-Modified", type(self).last_modified)
+                    self.end_headers()
+                    return
+                type(self).full_hits += 1
+                body = type(self).page.encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("ETag", type(self).etag)
+                self.send_header("Last-Modified", type(self).last_modified)
+                self.end_headers()
+                self.wfile.write(body)
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), _EtagGuide)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        host, port = server.server_address[:2]
+        url = f"http://{host}:{port}/poe2/build-guides/ice-strike"
+        save_guides(self.data / "guides.json", [{"id": "ice", "site": "maxroll", "source": url, "status": "active"}])
+        meta_path = self.data / "guides" / "ice" / "meta.json"
+
+        code, payload, log = _cli(self.root, self.data, "sync", "--id", "ice", "--identity")
+        self.assertEqual(code, 0, log)
+        self.assertTrue(payload["results"][0]["ok"], log)
+        self.assertGreater(_EtagGuide.full_hits, 0)
+
+        code, payload, log = _cli(self.root, self.data, "--no-translate", "sync", "--id", "ice")
+        self.assertEqual(code, 0, log)
+        self.assertNotIn("0 chars", log)
+        self.assertGreater(_EtagGuide.conditional_hits, 0)
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        self.assertEqual(meta.get("http_etag"), '"guide-v1"')
+
+        full_before_force = _EtagGuide.full_hits
+        code, payload, log = _cli(self.root, self.data, "sync", "--id", "ice", "--force", "--identity")
+        self.assertEqual(code, 0, log)
+        self.assertTrue(payload["results"][0]["ok"], log)
+        self.assertNotIn("0 chars", log)
+        self.assertGreater(_EtagGuide.full_hits, full_before_force)
+
+        _EtagGuide.page = LEXICAL_PAGE.replace(
+            "to clear packs quickly.",
+            "to clear packs quickly and safely after the guide was updated.",
+        )
+        _EtagGuide.etag = '"guide-v2"'
+        _EtagGuide.last_modified = "Sun, 27 Dec 2026 00:00:00 GMT"
+        code, payload, log = _cli(self.root, self.data, "--no-translate", "sync", "--id", "ice")
+        self.assertEqual(code, 0, log)
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        self.assertTrue(meta.get("translation_stale"), meta)
+        self.assertEqual(meta.get("http_etag"), '"guide-v2"')
+
+        conditional_before_stale = _EtagGuide.conditional_hits
+        full_before_stale = _EtagGuide.full_hits
+        code, payload, log = _cli(self.root, self.data, "sync", "--id", "ice", "--identity")
+        self.assertEqual(code, 0, log)
+        self.assertTrue(payload["results"][0]["ok"], log)
+        self.assertNotIn("0 chars", log)
+        self.assertGreater(_EtagGuide.conditional_hits, conditional_before_stale)
+        self.assertGreater(_EtagGuide.full_hits, full_before_stale)
+        refreshed = json.loads(meta_path.read_text(encoding="utf-8"))
+        self.assertFalse(refreshed.get("translation_stale"))
+        self.assertEqual(refreshed.get("translated_source_hash"), refreshed.get("source_hash"))
+
     def test_sync_live_guide_writes_map_and_unloads_model(self) -> None:
         _server, base = self._server()
         self._config(base)

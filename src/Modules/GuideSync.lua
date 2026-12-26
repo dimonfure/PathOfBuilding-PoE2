@@ -1026,6 +1026,77 @@ local function finishCliUpdate(callback, ok, message)
 	end
 end
 
+-- launch:DownloadPage concatenates the body in Lua and returns it through
+-- LaunchSubScript, which truncates binary data at the first zero byte.
+local function downloadBinaryFile(url, dest, callback)
+	if not LaunchSubScript or not launch then
+		if callback then
+			callback(false, "Could not download guide_sync.exe")
+		end
+		return
+	end
+	local script = [[
+		local url, tmp, connectionProtocol, proxyURL, noSSL = ...
+		local file, openErr = io.open(tmp, "wb")
+		if not file then
+			return false, openErr or "Could not write a temporary guide_sync.exe"
+		end
+		local curl = require("lcurl.safe")
+		local easy = curl.easy()
+		easy:setopt_url(url)
+		easy:setopt(curl.OPT_FOLLOWLOCATION, 1)
+		easy:setopt(curl.OPT_USERAGENT, "Path of Building")
+		easy:setopt(curl.OPT_CONNECTTIMEOUT, 15)
+		easy:setopt(curl.OPT_TIMEOUT, 120)
+		if connectionProtocol then
+			easy:setopt(curl.OPT_IPRESOLVE, connectionProtocol)
+		end
+		if proxyURL then
+			easy:setopt(curl.OPT_PROXY, proxyURL)
+		end
+		if noSSL then
+			easy:setopt(curl.OPT_SSL_VERIFYPEER, 0)
+			easy:setopt(curl.OPT_SSL_VERIFYHOST, 0)
+		end
+		easy:setopt_writefunction(function(data)
+			local wrote, writeErr = file:write(data)
+			if not wrote then
+				return nil, writeErr
+			end
+			return true
+		end)
+		local _, err = easy:perform()
+		local code = easy:getinfo(curl.INFO_RESPONSE_CODE)
+		easy:close()
+		local closed, closeErr = file:close()
+		if err then
+			os.remove(tmp)
+			return false, err:msg()
+		end
+		if not closed then
+			os.remove(tmp)
+			return false, closeErr or "Could not write a temporary guide_sync.exe"
+		end
+		if code ~= 200 then
+			os.remove(tmp)
+			return false, "Response code: " .. tostring(code)
+		end
+		return true, ""
+	]]
+	local id = LaunchSubScript(script, "", "", url, dest, launch.connectionProtocol, launch.proxyURL, launch.noSSL or false)
+	if not id then
+		if callback then
+			callback(false, "Could not download guide_sync.exe")
+		end
+		return
+	end
+	launch:RegisterSubScript(id, function(ok, detail)
+		if callback then
+			callback(ok and true or false, detail)
+		end
+	end)
+end
+
 -- silent=true: never interrupt the user when offline or when the fork has no release.
 function GuideSync.MaybeUpdateCli(silent, callback)
 	if not launch or not launch.DownloadPage then
@@ -1064,20 +1135,23 @@ function GuideSync.MaybeUpdateCli(silent, callback)
 					finishCliUpdate(callback, true, silent and "" or "guide_sync.exe is already up to date")
 					return
 				end
-				launch:DownloadPage(exeAsset.browser_download_url, function(exeResp, exeErr)
-					local exeBody = extractBody(exeResp)
-					if exeErr or not exeBody or exeBody == "" then
+				local tmp = dest .. ".tmp"
+				local backup = dest .. ".bak"
+				downloadBinaryFile(exeAsset.browser_download_url, tmp, function(ok, exeErr)
+					if not ok then
+						os.remove(tmp)
 						finishCliUpdate(callback, silent and true or false, silent and "" or ("Could not download guide_sync.exe: " .. tostring(exeErr)))
 						return
 					end
-					if sha2.sha256(exeBody) ~= remoteHash then
-						finishCliUpdate(callback, false, "Downloaded guide_sync.exe failed the SHA-256 check")
+					local exeBody = GuideSync.ReadFile(tmp)
+					if not exeBody or exeBody == "" then
+						os.remove(tmp)
+						finishCliUpdate(callback, false, "Could not write a temporary guide_sync.exe")
 						return
 					end
-					local tmp = dest .. ".tmp"
-					local backup = dest .. ".bak"
-					if not GuideSync.WriteFile(tmp, exeBody) then
-						finishCliUpdate(callback, false, "Could not write a temporary guide_sync.exe")
+					if sha2.sha256(exeBody) ~= remoteHash then
+						os.remove(tmp)
+						finishCliUpdate(callback, false, "Downloaded guide_sync.exe failed the SHA-256 check")
 						return
 					end
 					if fileExists(dest) then

@@ -13,6 +13,7 @@ from pathlib import Path
 from urllib.request import urlopen
 
 PACKAGE = Path(__file__).resolve().parents[1]
+REPO = PACKAGE.parents[1]
 sys.path.insert(0, str(PACKAGE))
 
 import self_update  # noqa: E402
@@ -161,6 +162,28 @@ class SelfUpdateTests(unittest.TestCase):
         })
         code = cli_main(["--root", str(self.root), "self-update", "--check"])
         self.assertEqual(code, 0)
+
+    def test_lua_cli_update_downloads_exe_as_binary(self) -> None:
+        lua = (REPO / "src" / "Modules" / "GuideSync.lua").read_text(encoding="utf-8")
+        start = lua.index("local function downloadBinaryFile")
+        maybe = lua.index("function GuideSync.MaybeUpdateCli")
+        body = lua[start:]
+        download = lua[start:maybe]
+        update = lua[maybe:]
+        self.assertIn('io.open(tmp, "wb")', download)
+        self.assertIn("curl.OPT_FOLLOWLOCATION, 1", download)
+        self.assertIn("curl.OPT_IPRESOLVE, connectionProtocol", download)
+        self.assertIn("file:close()", download)
+        self.assertIn("downloadBinaryFile(exeAsset.browser_download_url, tmp", update)
+        self.assertIn("GuideSync.ReadFile(tmp)", update)
+        self.assertIn("sha2.sha256(exeBody) ~= remoteHash", update)
+        self.assertNotIn("launch:DownloadPage(exeAsset.browser_download_url", lua)
+        self.assertIn("return true, \"\"", download)
+        self.assertNotIn("return true, exeBody", body)
+        launch = (REPO / "src" / "Launch.lua").read_text(encoding="utf-8")
+        error_fn = launch[launch.index("function launch:OnSubError"):launch.index("function launch:OnSubFinished")]
+        self.assertIn('type == "CUSTOM"', error_fn)
+        self.assertIn("callback, false, errMsg", error_fn)
 
 
 if __name__ == "__main__":

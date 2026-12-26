@@ -575,7 +575,7 @@ def sync_guide(
     else:
         ready = english_html.is_file() and (no_translate or translated_html.is_file())
     try:
-        info = inspect_guide(root, guide, path=path, text=text, use_cache_headers=ready)
+        info = inspect_guide(root, guide, path=path, text=text, use_cache_headers=ready and not force)
     except GuardError:
         _backup_previous(out_dir)
         raise
@@ -596,6 +596,17 @@ def sync_guide(
         }
         result.update(_result_meta(guide, parsed if isinstance(parsed, dict) else previous, previous))
         return result
+
+    if info.get("not_modified") or not info.get("html") or not info.get("parsed"):
+        try:
+            info = inspect_guide(root, guide, path=path, text=text, use_cache_headers=False)
+        except GuardError:
+            _backup_previous(out_dir)
+            raise
+        previous = info["previous"]
+        if info.get("not_modified") or not info.get("html") or not info.get("parsed"):
+            _backup_previous(out_dir)
+            raise GuardError("Guide page returned no content after HTTP 304; write cancelled")
 
     parsed = info["parsed"]
     try:
